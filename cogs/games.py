@@ -284,6 +284,9 @@ class Games(commands.Cog):
             await interaction.response.send_message("❌ Ставка должна быть больше нуля!", ephemeral=True)
             return
 
+        # 🚀 ОТКЛАДЫВАЕМ ОТВЕТ, ЧТОБЫ НЕ БЫЛО ТАЙМАУТА
+        await interaction.response.defer()
+
         async with aiosqlite.connect(DB_PATH) as db:
             async with db.execute("SELECT currency_symbol, ttt_min_bet, ttt_max_bet, ttt_daily_limit FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
@@ -294,10 +297,10 @@ class Games(commands.Cog):
             actual_max_bet = max_bet * 2 if has_ludik_role else max_bet
 
             if bet < min_bet:
-                await interaction.response.send_message(f"❌ Минимальная ставка — **{min_bet:,}** {symbol}.", ephemeral=True)
+                await interaction.followup.send(f"❌ Минимальная ставка — **{min_bet:,}** {symbol}.", ephemeral=True)
                 return
             if bet > actual_max_bet:
-                await interaction.response.send_message(f"❌ Максимальная ставка — **{actual_max_bet:,}** {symbol}.", ephemeral=True)
+                await interaction.followup.send(f"❌ Максимальная ставка — **{actual_max_bet:,}** {symbol}.", ephemeral=True)
                 return
 
             async with db.execute("SELECT ttt_wins_today, last_ttt_date, balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
@@ -317,11 +320,11 @@ class Games(commands.Cog):
                 await db.commit()
 
             if ttt_wins >= actual_limit:
-                await interaction.response.send_message(f"❌ Вы достигли дневного лимита побед в Крестиках-Ноликах ({actual_limit}). Возвращайтесь завтра!", ephemeral=True)
+                await interaction.followup.send(f"❌ Вы достигли дневного лимита побед в Крестиках-Ноликах ({actual_limit}). Возвращайтесь завтра!", ephemeral=True)
                 return
 
             if balance < bet:
-                await interaction.response.send_message(f"❌ Недостаточно средств! Ваш баланс: {balance:,} {symbol}", ephemeral=True)
+                await interaction.followup.send(f"❌ Недостаточно средств! Ваш баланс: {balance:,} {symbol}", ephemeral=True)
                 return
 
             await db.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (bet, interaction.user.id))
@@ -356,7 +359,8 @@ class Games(commands.Cog):
         embed = discord.Embed(color=discord.Color.blurple())
         embed.set_image(url="attachment://tictactoe_final_v6.png")
         
-        await interaction.response.send_message(embed=embed, file=file, view=view)
+        # 🚀 ОТПРАВЛЯЕМ ЧЕРЕЗ followup
+        await interaction.followup.send(embed=embed, file=file, view=view)
         view.message = await interaction.original_response()
 
 async def setup(bot):
