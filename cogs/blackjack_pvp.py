@@ -4,7 +4,6 @@ from discord import app_commands
 import aiosqlite
 import random
 import io
-import os
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from datetime import datetime
@@ -39,9 +38,11 @@ def rounded(draw, xy, radius, fill, outline=None, width=1):
     draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
 
 
-def fit_avatar(path, size=(327, 286)):
+def fit_avatar_from_bytes(raw_bytes: bytes | None, size=(327, 286)) -> Image.Image:
     try:
-        im = Image.open(path).convert("RGB")
+        if not raw_bytes:
+            raise ValueError("Empty avatar bytes")
+        im = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
     except Exception:
         im = Image.new("RGB", (300, 300), "#303947")
 
@@ -96,19 +97,19 @@ def calculate_score(hand):
     return score
 
 
-async def render_pvp_blackjack_image(p1, p2, p1_cards, p2_cards, bet, status, current_turn_id):
-    p1_avatar_path = f"temp_p1_{p1.id}.png"
-    p2_avatar_path = f"temp_p2_{p2.id}.png"
-
+async def fetch_avatar_bytes(user: discord.abc.User) -> bytes | None:
     try:
-        await p1.display_avatar.replace(size=256).save(p1_avatar_path)
+        buf = io.BytesIO()
+        await user.display_avatar.replace(size=256).save(buf)
+        return buf.getvalue()
     except Exception:
-        pass
-    try:
-        await p2.display_avatar.replace(size=256).save(p2_avatar_path)
-    except Exception:
-        pass
+        return None
 
+
+def render_pvp_blackjack_image(
+    p1, p2, p1_cards, p2_cards, bet, status, current_turn_id,
+    p1_avatar_bytes: bytes | None = None, p2_avatar_bytes: bytes | None = None
+):
     im = Image.new("RGB", (W, H), "#242334")
     d = ImageDraw.Draw(im)
 
@@ -119,15 +120,14 @@ async def render_pvp_blackjack_image(p1, p2, p1_cards, p2_cards, bet, status, cu
     d.text((768, 136), f"Банк: {bet * 2:,}".replace(",", " "), font=font(36, True), fill="#c8b8f3", anchor="mm")
 
     d.text((222, 151), p1.display_name, font=font(38, True), fill="#c8b8f3", anchor="mm")
-    avp1 = fit_avatar(p1_avatar_path)
+    avp1 = fit_avatar_from_bytes(p1_avatar_bytes)
     paste_rounded(im, avp1, (58, 184), 18)
-    d = ImageDraw.Draw(im)
 
     d.text((1324, 151), p2.display_name, font=font(38, True), fill="#c8b8f3", anchor="mm")
-    avp2 = fit_avatar(p2_avatar_path)
+    avp2 = fit_avatar_from_bytes(p2_avatar_bytes)
     paste_rounded(im, avp2, (1159, 184), 18)
-    d = ImageDraw.Draw(im)
 
+    d = ImageDraw.Draw(im)
     rounded(d, (410, 177, 1129, 723), 24, "#172a2d", outline="#303947", width=8)
     rounded(d, (434, 201, 1105, 697), 30, "#1b3437", outline="#203d40", width=3)
     d.ellipse((470, 220, 1070, 655), fill="#1b3437", outline="#244447", width=5)
@@ -172,18 +172,14 @@ async def render_pvp_blackjack_image(p1, p2, p1_cards, p2_cards, bet, status, cu
     im.save(buffer, format="PNG", compress_level=1)
     buffer.seek(0)
 
-    for path in (p1_avatar_path, p2_avatar_path):
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-        except Exception:
-            pass
-
     return discord.File(buffer, filename="blackjack_pvp.png")
 
 
 class BlackjackPvPView(discord.ui.View):
-    def __init__(self, bot, bet, p1, p2, p1_hand, p2_hand, deck, guild):
+    def __init__(
+        self, bot, bet, p1, p2, p1_hand, p2_hand, deck, guild,
+        p1_avatar_bytes: bytes | None = None, p2_avatar_bytes: bytes | None = None
+    ):
         super().__init__(timeout=120.0)
         self.bot = bot
         self.bet = bet
@@ -193,25 +189,42 @@ class BlackjackPvPView(discord.ui.View):
         self.p2_hand = p2_hand
         self.deck = deck
         self.guild = guild
+        self.p1_avatar_bytes = p1_avatar_bytes
+        self.p2_avatar_bytes = p2_avatar_bytes
         self.current_turn = p1.id
         self.p1_done = False
         self.p2_done = False
         self.message = None
+        self.busy = False
+
+    def _build_file(self, status: str, turn_id: int | None) -> discord.File:
+        return render_pvp_blackjack_image(
+            self.p1,
+            self.p2,
+            self.p1_hand,
+            self.p2_hand,
+            self.bet,
+            status,
+            turn_id,
+            p1_avatar_bytes=self.p1_avatar_bytes,
+            p2_avatar_bytes=self.p2_avatar_bytes,
+        )
 
     async def _apply_board_update(self, interaction, embed, file):
-        if self.message:
-            await self.message.edit(embed=embed, attachments=[file], view=self)
-        elif interaction:
-            if interaction.response.is_done():
+        if interaction is not None and interaction.response.is_done():
+            try:
                 await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
-            else:
-                await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
+                return
+            except discord.HTTPException:
+                pass
+
+        target_msg = self.message or (interaction.message if interaction else None)
+        if target_msg:
+            await target_msg.edit(embed=embed, attachments=[file], view=self)
 
     async def update_board(self, interaction):
         turn_name = self.p1.display_name if self.current_turn == self.p1.id else self.p2.display_name
-        file = await render_pvp_blackjack_image(
-            self.p1, self.p2, self.p1_hand, self.p2_hand, self.bet, f"Ход: {turn_name}", self.current_turn
-        )
+        file = self._build_file(f"Ход: {turn_name}", self.current_turn)
 
         embed = discord.Embed(description=f"Ход: {turn_name}", color=discord.Color.blue())
         embed.set_image(url="attachment://blackjack_pvp.png")
@@ -290,9 +303,7 @@ class BlackjackPvPView(discord.ui.View):
             text = f"Ничья! У обоих {p1_score} очков."
             color = discord.Color.light_grey()
 
-        file = await render_pvp_blackjack_image(
-            self.p1, self.p2, self.p1_hand, self.p2_hand, self.bet, text, None
-        )
+        file = self._build_file(text, None)
 
         embed = discord.Embed(description=text, color=color)
         embed.set_image(url="attachment://blackjack_pvp.png")
@@ -312,53 +323,61 @@ class BlackjackPvPView(discord.ui.View):
             await interaction.response.send_message("❌ Сейчас не ваш ход!", ephemeral=True)
             return
 
-        await interaction.response.defer()
+        if self.busy:
+            await interaction.response.defer()
+            return
 
-        is_p1 = (interaction.user.id == self.p1.id)
-        hand = self.p1_hand if is_p1 else self.p2_hand
+        self.busy = True
+        try:
+            await interaction.response.defer()
 
-        if action == "hit":
-            if self.deck:
-                hand.append(self.deck.pop())
-            score = calculate_score(hand)
+            is_p1 = (interaction.user.id == self.p1.id)
+            hand = self.p1_hand if is_p1 else self.p2_hand
 
-            if score > 21:
-                if is_p1:
-                    self.p1_done = True
-                else:
-                    self.p2_done = True
-                await self.end_game(interaction)
-                return
+            if action == "hit":
+                if self.deck:
+                    hand.append(self.deck.pop())
+                score = calculate_score(hand)
 
-            if score == 21:
-                if is_p1:
-                    self.p1_done = True
-                    if not self.p2_done:
-                        self.current_turn = self.p2.id
-                        await self.update_board(interaction)
-                        return
-                else:
-                    self.p2_done = True
-                    if not self.p1_done:
-                        self.current_turn = self.p1.id
-                        await self.update_board(interaction)
-                        return
-                await self.end_game(interaction)
-                return
+                if score > 21:
+                    if is_p1:
+                        self.p1_done = True
+                    else:
+                        self.p2_done = True
+                    await self.end_game(interaction)
+                    return
 
-            await self.update_board(interaction)
+                if score == 21:
+                    if is_p1:
+                        self.p1_done = True
+                        if not self.p2_done:
+                            self.current_turn = self.p2.id
+                            await self.update_board(interaction)
+                            return
+                    else:
+                        self.p2_done = True
+                        if not self.p1_done:
+                            self.current_turn = self.p1.id
+                            await self.update_board(interaction)
+                            return
+                    await self.end_game(interaction)
+                    return
 
-        elif action == "stand":
-            if is_p1:
-                self.p1_done = True
-            else:
-                self.p2_done = True
-
-            if self.p1_done and self.p2_done:
-                await self.end_game(interaction)
-            else:
-                self.current_turn = self.p2.id if (is_p1 and not self.p2_done) else self.p1.id
                 await self.update_board(interaction)
+
+            elif action == "stand":
+                if is_p1:
+                    self.p1_done = True
+                else:
+                    self.p2_done = True
+
+                if self.p1_done and self.p2_done:
+                    await self.end_game(interaction)
+                else:
+                    self.current_turn = self.p2.id if (is_p1 and not self.p2_done) else self.p1.id
+                    await self.update_board(interaction)
+        finally:
+            self.busy = False
 
     @discord.ui.button(label="Взять", style=discord.ButtonStyle.success, emoji="🃏")
     async def hit(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -559,14 +578,21 @@ class BlackjackPvP(commands.Cog):
         p1_hand = [deck.pop(), deck.pop()]
         p2_hand = [deck.pop(), deck.pop()]
 
-        view = BlackjackPvPView(self.bot, bet, p1, p2, p1_hand, p2_hand, deck, guild)
+        p1_avatar_bytes = await fetch_avatar_bytes(p1)
+        p2_avatar_bytes = await fetch_avatar_bytes(p2)
+
+        view = BlackjackPvPView(
+            self.bot, bet, p1, p2, p1_hand, p2_hand, deck, guild,
+            p1_avatar_bytes=p1_avatar_bytes, p2_avatar_bytes=p2_avatar_bytes
+        )
 
         if calculate_score(p1_hand) == 21 or calculate_score(p2_hand) == 21:
             await view.end_game(None, message)
             return
 
-        file = await render_pvp_blackjack_image(
-            p1, p2, p1_hand, p2_hand, bet, f"Ход: {p1.display_name}", p1.id
+        file = render_pvp_blackjack_image(
+            p1, p2, p1_hand, p2_hand, bet, f"Ход: {p1.display_name}", p1.id,
+            p1_avatar_bytes=p1_avatar_bytes, p2_avatar_bytes=p2_avatar_bytes
         )
 
         embed = discord.Embed(description=f"Ход: {p1.display_name}", color=discord.Color.blue())
