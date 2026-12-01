@@ -11,21 +11,20 @@ from PIL import Image, ImageDraw, ImageFont
 from datetime import datetime
 from core.config import DB_PATH
 
-# 🚀 ID РОЛИ ЛУДИКА (ЗАМЕНИ НА СВОЙ)
 LUDIK_ROLE_ID = 1575241609019265186
 
-# ==========================================
-# НАСТРОЙКИ РЕНДЕРА
-# ==========================================
 W, H = 1536, 1024
 BASE = Path(__file__).resolve().parent.parent 
 ASSETS_DIR = BASE / "assets"
 
 def font(size, bold=False):
+    font_name = "arialbd.ttf" if bold else "arial.ttf"
     candidates = [
+        str(ASSETS_DIR / font_name),
+        str(BASE / font_name),
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
-        "arialbd.ttf" if bold else "arial.ttf",
+        font_name,
         "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
     ]
     for p in candidates:
@@ -326,7 +325,6 @@ class ChallengeView(discord.ui.View):
                 return
 
             for player in [p1, p2]:
-                # 🚀 ПРОВЕРКА РОЛИ ЛУДИКА
                 has_ludik_role = any(r.id == LUDIK_ROLE_ID for r in player.roles)
                 actual_limit = daily_limit * 2 if has_ludik_role else daily_limit
 
