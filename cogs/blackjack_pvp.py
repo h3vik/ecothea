@@ -4,7 +4,6 @@ from discord import app_commands
 import aiosqlite
 import random
 import io
-import math
 import os
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
@@ -14,8 +13,9 @@ from core.config import DB_PATH
 LUDIK_ROLE_ID = 1575241609019265186
 
 W, H = 1536, 1024
-BASE = Path(__file__).resolve().parent.parent 
+BASE = Path(__file__).resolve().parent.parent
 ASSETS_DIR = BASE / "assets"
+
 
 def font(size, bold=False):
     font_name = "arialbd.ttf" if bold else "arial.ttf"
@@ -34,15 +34,17 @@ def font(size, bold=False):
             pass
     return ImageFont.load_default()
 
+
 def rounded(draw, xy, radius, fill, outline=None, width=1):
     draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
+
 
 def fit_avatar(path, size=(327, 286)):
     try:
         im = Image.open(path).convert("RGB")
     except Exception:
         im = Image.new("RGB", (300, 300), "#303947")
-        
+
     target_ratio = size[0] / size[1]
     ratio = im.width / im.height
     if ratio > target_ratio:
@@ -55,36 +57,61 @@ def fit_avatar(path, size=(327, 286)):
         im = im.crop((0, y, im.width, y + nh))
     return im.resize(size, Image.Resampling.LANCZOS)
 
+
 def paste_rounded(base, avatar, xy, radius=18):
     x, y = xy
     mask = Image.new("L", avatar.size, 0)
     md = ImageDraw.Draw(mask)
-    md.rounded_rectangle((0, 0, avatar.width-1, avatar.height-1), radius, fill=255)
+    md.rounded_rectangle((0, 0, avatar.width - 1, avatar.height - 1), radius, fill=255)
     base.paste(avatar, (x, y), mask)
 
+
 def draw_card(draw, x, y, rank, suit="♠", scale=1.0):
-    cw, ch = int(82*scale), int(100*scale)
-    rounded(draw, (x, y, x+cw, y+ch), 10, "#f7f5fb", outline="#ddd8e9", width=1)
+    cw, ch = int(82 * scale), int(100 * scale)
+    rounded(draw, (x, y, x + cw, y + ch), 10, "#f7f5fb", outline="#ddd8e9", width=1)
     red = suit in ("♥", "♦")
     col = "#c84b59" if red else "#171625"
-    
-    draw.text((x+8, y+2), str(rank), font=font(int(26*scale), True), fill=col)
-    draw.text((x+cw/2, y+ch/2+8), suit, font=font(int(35*scale), True), fill=col, anchor="mm")
+
+    draw.text((x + 8, y + 2), str(rank), font=font(int(26 * scale), True), fill=col)
+    draw.text((x + cw / 2, y + ch / 2 + 8), suit, font=font(int(35 * scale), True), fill=col, anchor="mm")
     return cw
+
+
+def calculate_score(hand):
+    score = 0
+    aces = 0
+    for card in hand:
+        rank = card[0]
+        value = card[2]
+        if rank == "A":
+            aces += 1
+            score += 11
+        else:
+            score += value
+
+    while score > 21 and aces > 0:
+        score -= 10
+        aces -= 1
+
+    return score
+
 
 async def render_pvp_blackjack_image(p1, p2, p1_cards, p2_cards, bet, status, current_turn_id):
     p1_avatar_path = f"temp_p1_{p1.id}.png"
     p2_avatar_path = f"temp_p2_{p2.id}.png"
-    
+
     try:
         await p1.display_avatar.replace(size=256).save(p1_avatar_path)
+    except Exception:
+        pass
+    try:
         await p2.display_avatar.replace(size=256).save(p2_avatar_path)
     except Exception:
         pass
 
     im = Image.new("RGB", (W, H), "#242334")
     d = ImageDraw.Draw(im)
-    
+
     rounded(d, (24, 18, 1512, 978), 22, "#191925", outline="#29283d", width=2)
     d.text((768, 68), "♠  Блэкджек Дуэль  ♠", font=font(62, True), fill="#c8b8f3", anchor="mm")
     d.line((67, 115, 487, 115), fill="#37344e", width=4)
@@ -111,14 +138,14 @@ async def render_pvp_blackjack_image(p1, p2, p1_cards, p2_cards, bet, status, cu
     p1_width = 4 if p1_active else 2
     rounded(d, (50, 492, 394, 723), 20, "#171724", outline=p1_outline, width=p1_width)
     d.text((222, 524), "Карты:", font=font(28, True), fill="#bba9eb", anchor="mm")
-    
+
     if len(p1_cards) > 0:
         card_spacing = min(100, 300 // len(p1_cards))
         total_width = card_spacing * (len(p1_cards) - 1) + 82
         start_x = 222 - total_width // 2
         for i, (rank, suit, _) in enumerate(p1_cards):
             draw_card(d, start_x + i * card_spacing, 555, rank, suit)
-    
+
     p1_score = calculate_score(p1_cards)
     d.text((222, 690), f"Счёт: {p1_score}", font=font(42, True), fill="#ffffff", anchor="mm")
 
@@ -127,14 +154,14 @@ async def render_pvp_blackjack_image(p1, p2, p1_cards, p2_cards, bet, status, cu
     p2_width = 4 if p2_active else 2
     rounded(d, (1152, 492, 1490, 723), 20, "#171724", outline=p2_outline, width=p2_width)
     d.text((1321, 524), "Карты:", font=font(28, True), fill="#bba9eb", anchor="mm")
-    
+
     if len(p2_cards) > 0:
         card_spacing = min(100, 300 // len(p2_cards))
         total_width = card_spacing * (len(p2_cards) - 1) + 82
         start_x = 1321 - total_width // 2
         for i, (rank, suit, _) in enumerate(p2_cards):
             draw_card(d, start_x + i * card_spacing, 555, rank, suit)
-    
+
     p2_score = calculate_score(p2_cards)
     d.text((1321, 690), f"Счёт: {p2_score}", font=font(42, True), fill="#ffffff", anchor="mm")
 
@@ -144,31 +171,16 @@ async def render_pvp_blackjack_image(p1, p2, p1_cards, p2_cards, bet, status, cu
     buffer = io.BytesIO()
     im.save(buffer, format="PNG", compress_level=1)
     buffer.seek(0)
-    
-    try:
-        os.remove(p1_avatar_path)
-        os.remove(p2_avatar_path)
-    except: pass
-    
+
+    for path in (p1_avatar_path, p2_avatar_path):
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except Exception:
+            pass
+
     return discord.File(buffer, filename="blackjack_pvp.png")
 
-def calculate_score(hand):
-    score = 0
-    aces = 0
-    for card in hand:
-        rank = card[0]
-        value = card[2]
-        if rank == "A":
-            aces += 1
-            score += 11
-        else:
-            score += value
-            
-    while score > 21 and aces > 0:
-        score -= 10
-        aces -= 1
-        
-    return score
 
 class BlackjackPvPView(discord.ui.View):
     def __init__(self, bot, bet, p1, p2, p1_hand, p2_hand, deck, guild):
@@ -186,24 +198,32 @@ class BlackjackPvPView(discord.ui.View):
         self.p2_done = False
         self.message = None
 
+    async def _apply_board_update(self, interaction, embed, file):
+        if self.message:
+            await self.message.edit(embed=embed, attachments=[file], view=self)
+        elif interaction:
+            if interaction.response.is_done():
+                await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
+            else:
+                await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
+
     async def update_board(self, interaction):
         turn_name = self.p1.display_name if self.current_turn == self.p1.id else self.p2.display_name
         file = await render_pvp_blackjack_image(
             self.p1, self.p2, self.p1_hand, self.p2_hand, self.bet, f"Ход: {turn_name}", self.current_turn
         )
-        
+
         embed = discord.Embed(description=f"Ход: {turn_name}", color=discord.Color.blue())
         embed.set_image(url="attachment://blackjack_pvp.png")
-        
-        if interaction.response.is_done():
-            await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
-        else:
-            await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
+        await self._apply_board_update(interaction, embed, file)
 
     async def end_game(self, interaction=None, message=None):
+        if message and not self.message:
+            self.message = message
+
         p1_score = calculate_score(self.p1_hand)
         p2_score = calculate_score(self.p2_hand)
-        
+
         if p1_score > 21 and p2_score > 21:
             async with aiosqlite.connect(DB_PATH) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p1.id))
@@ -211,14 +231,14 @@ class BlackjackPvPView(discord.ui.View):
                 await db.commit()
             text = "У обоих перебор! Ничья."
             color = discord.Color.light_grey()
-            
+
         elif p1_score > 21:
             async with aiosqlite.connect(DB_PATH) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
                 await db.commit()
             text = f"{self.p2.display_name} забирает банк!"
             color = discord.Color.green()
-            
+
         elif p2_score > 21:
             async with aiosqlite.connect(DB_PATH) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p1.id))
@@ -240,7 +260,7 @@ class BlackjackPvPView(discord.ui.View):
                 await db.commit()
             text = f"{self.p1.display_name} собрал Блэкджек и забирает банк!"
             color = discord.Color.green()
-            
+
         elif p2_score == 21:
             async with aiosqlite.connect(DB_PATH) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
@@ -254,14 +274,14 @@ class BlackjackPvPView(discord.ui.View):
                 await db.commit()
             text = f"{self.p1.display_name} побеждает! ({p1_score} против {p2_score})"
             color = discord.Color.green()
-            
+
         elif p2_score > p1_score:
             async with aiosqlite.connect(DB_PATH) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
                 await db.commit()
             text = f"{self.p2.display_name} побеждает! ({p2_score} против {p1_score})"
             color = discord.Color.green()
-            
+
         else:
             async with aiosqlite.connect(DB_PATH) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p1.id))
@@ -273,53 +293,71 @@ class BlackjackPvPView(discord.ui.View):
         file = await render_pvp_blackjack_image(
             self.p1, self.p2, self.p1_hand, self.p2_hand, self.bet, text, None
         )
-        
+
         embed = discord.Embed(description=text, color=color)
         embed.set_image(url="attachment://blackjack_pvp.png")
-        
+
         for child in self.children:
             child.disabled = True
-            
-        if interaction:
-            if interaction.response.is_done():
-                await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
-            else:
-                await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
-        elif message:
-            await message.edit(embed=embed, attachments=[file], view=self)
-            
+
+        await self._apply_board_update(interaction, embed, file)
         self.stop()
 
     async def handle_action(self, interaction, action):
+        if interaction.user.id not in (self.p1.id, self.p2.id):
+            await interaction.response.send_message("❌ Вы не участвуете в этой дуэли!", ephemeral=True)
+            return
+
         if interaction.user.id != self.current_turn:
             await interaction.response.send_message("❌ Сейчас не ваш ход!", ephemeral=True)
             return
-        
+
         await interaction.response.defer()
-        
+
         is_p1 = (interaction.user.id == self.p1.id)
         hand = self.p1_hand if is_p1 else self.p2_hand
-        
+
         if action == "hit":
-            hand.append(self.deck.pop())
+            if self.deck:
+                hand.append(self.deck.pop())
             score = calculate_score(hand)
-            
-            if score >= 21:
-                if is_p1: self.p1_done = True
-                else: self.p2_done = True
+
+            if score > 21:
+                if is_p1:
+                    self.p1_done = True
+                else:
+                    self.p2_done = True
                 await self.end_game(interaction)
                 return
-                
+
+            if score == 21:
+                if is_p1:
+                    self.p1_done = True
+                    if not self.p2_done:
+                        self.current_turn = self.p2.id
+                        await self.update_board(interaction)
+                        return
+                else:
+                    self.p2_done = True
+                    if not self.p1_done:
+                        self.current_turn = self.p1.id
+                        await self.update_board(interaction)
+                        return
+                await self.end_game(interaction)
+                return
+
             await self.update_board(interaction)
-                
+
         elif action == "stand":
-            if is_p1: self.p1_done = True
-            else: self.p2_done = True
-            
+            if is_p1:
+                self.p1_done = True
+            else:
+                self.p2_done = True
+
             if self.p1_done and self.p2_done:
                 await self.end_game(interaction)
             else:
-                self.current_turn = self.p2.id if is_p1 else self.p1.id
+                self.current_turn = self.p2.id if (is_p1 and not self.p2_done) else self.p1.id
                 await self.update_board(interaction)
 
     @discord.ui.button(label="Взять", style=discord.ButtonStyle.success, emoji="🃏")
@@ -330,37 +368,54 @@ class BlackjackPvPView(discord.ui.View):
     async def stand(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.handle_action(interaction, "stand")
 
+
 class ChangeBetModal(discord.ui.Modal, title="Изменить ставку"):
-    def __init__(self, original_bet, challenger, opponent, expected_user):
+    def __init__(self, original_bet, challenger, opponent, expected_user, parent_view=None):
         super().__init__()
         self.challenger = challenger
         self.opponent = opponent
         self.expected_user = expected_user
-        self.bet_input = discord.ui.TextInput(label="Новая ставка", placeholder=f"Текущая: {original_bet}", max_length=10)
+        self.parent_view = parent_view
+        self.bet_input = discord.ui.TextInput(
+            label="Новая ставка",
+            placeholder=f"Текущая: {original_bet}",
+            max_length=10,
+            required=True
+        )
         self.add_item(self.bet_input)
 
     async def on_submit(self, interaction: discord.Interaction):
         try:
-            new_bet = int(self.bet_input.value)
-            if new_bet <= 0: raise ValueError
+            new_bet = int(self.bet_input.value.strip())
+            if new_bet <= 0:
+                raise ValueError
         except ValueError:
             await interaction.response.send_message("❌ Ставка должна быть положительным числом!", ephemeral=True)
             return
 
-        await interaction.response.defer(ephemeral=True)
+        if self.parent_view and not self.parent_view.resolved:
+            self.parent_view.resolved = True
+            self.parent_view.stop()
+            for child in self.parent_view.children:
+                child.disabled = True
+            if self.parent_view.message:
+                try:
+                    await self.parent_view.message.edit(view=self.parent_view)
+                except discord.HTTPException:
+                    pass
 
         new_expected_user = self.challenger if interaction.user.id == self.opponent.id else self.opponent
-
         view = ChallengeView(self.challenger, self.opponent, new_bet, expected_user=new_expected_user)
-        
+
         embed = discord.Embed(
             title="⚔️ Встречное предложение!",
             description=f"{interaction.user.mention} предлагает сыграть в Блэкджек на **{new_bet:,}** монет.\n\n{new_expected_user.mention}, вы согласны?",
             color=discord.Color.orange()
         )
-        
-        msg = await interaction.followup.send(content=new_expected_user.mention, embed=embed, view=view)
-        view.message = msg
+
+        await interaction.response.send_message(content=new_expected_user.mention, embed=embed, view=view)
+        view.message = await interaction.original_response()
+
 
 class ChallengeView(discord.ui.View):
     def __init__(self, challenger, opponent, bet, expected_user):
@@ -373,69 +428,99 @@ class ChallengeView(discord.ui.View):
         self.resolved = False
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if self.resolved:
+            await interaction.response.send_message("❌ Этот вызов уже завершён.", ephemeral=True)
+            return False
         if interaction.user.id != self.expected_user.id:
-            await interaction.response.send_message("Это предложение не для вас.", ephemeral=True)
+            await interaction.response.send_message("❌ Это предложение не для вас.", ephemeral=True)
             return False
         return True
 
     @discord.ui.button(label="Принять", style=discord.ButtonStyle.success, emoji="🎮")
     async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if self.resolved: return
-        self.resolved = True
-        self.stop()
-
         await interaction.response.defer()
         p1, p2 = self.challenger, self.opponent
 
         async with aiosqlite.connect(DB_PATH) as db:
             today_str = datetime.now().strftime("%Y-%m-%d")
-            
-            async with db.execute("SELECT currency_symbol, bj_pvp_min_bet, bj_pvp_max_bet, bj_pvp_daily_limit FROM settings WHERE id = 1") as cursor:
+
+            async with db.execute(
+                "SELECT currency_symbol, bj_pvp_min_bet, bj_pvp_max_bet, bj_pvp_daily_limit FROM settings WHERE id = 1"
+            ) as cursor:
                 row = await cursor.fetchone()
+                if not row:
+                    await interaction.followup.send("❌ Не найдены настройки PvP Блэкджека в базе.", ephemeral=True)
+                    return
                 symbol, min_bet, max_bet, daily_limit = row
 
             if self.bet < min_bet or self.bet > max_bet:
                 await interaction.followup.send(f"❌ Ставка должна быть от {min_bet:,} до {max_bet:,}.", ephemeral=True)
                 return
 
+            player_updates = []
             for player in [p1, p2]:
                 has_ludik_role = any(r.id == LUDIK_ROLE_ID for r in player.roles)
                 actual_limit = daily_limit * 2 if has_ludik_role else daily_limit
 
-                async with db.execute("SELECT last_bj_date, bj_plays_today FROM users WHERE user_id = ?", (player.id,)) as cursor:
+                async with db.execute(
+                    "SELECT last_bj_date, bj_plays_today, balance FROM users WHERE user_id = ?",
+                    (player.id,)
+                ) as cursor:
                     row = await cursor.fetchone()
-                    last_date, plays_today = row if row else ("", 0)
-                
+                    if row:
+                        last_date, plays_today, bal = row
+                    else:
+                        last_date, plays_today, bal = "", 0, 0
+
                 if last_date != today_str:
-                    await db.execute("UPDATE users SET last_bj_date = ?, bj_plays_today = 0 WHERE user_id = ?", (today_str, player.id))
                     plays_today = 0
-                
+
                 if plays_today >= actual_limit:
-                    await interaction.followup.send(f"❌ {player.mention} достиг дневного лимита в **{actual_limit}** игр PvP Блэкджек!", ephemeral=True)
+                    await interaction.followup.send(
+                        f"❌ {player.mention} достиг дневного лимита в **{actual_limit}** игр PvP Блэкджек!",
+                        ephemeral=True
+                    )
                     return
-                
-                await db.execute("UPDATE users SET bj_plays_today = bj_plays_today + 1 WHERE user_id = ?", (player.id,))
 
-            async with db.execute("SELECT balance FROM users WHERE user_id = ?", (p1.id,)) as cursor:
-                row1 = await cursor.fetchone()
-                p1_bal = row1[0] if row1 else 0
-            async with db.execute("SELECT balance FROM users WHERE user_id = ?", (p2.id,)) as cursor:
-                row2 = await cursor.fetchone()
-                p2_bal = row2[0] if row2 else 0
+                if bal < self.bet:
+                    await interaction.followup.send(
+                        f"❌ У {player.mention} недостаточно средств для ставки **{self.bet:,}**!",
+                        ephemeral=True
+                    )
+                    return
 
-            if p1_bal < self.bet or p2_bal < self.bet:
-                await interaction.followup.send("❌ У кого-то из игроков недостаточно средств!", ephemeral=True)
-                return
+                player_updates.append((player.id, today_str, plays_today + 1, self.bet))
 
-            await db.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (self.bet, p1.id))
-            await db.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (self.bet, p2.id))
+            for uid, d_str, new_plays, bet_amount in player_updates:
+                await db.execute(
+                    """
+                    INSERT INTO users (user_id, balance, last_bj_date, bj_plays_today)
+                    VALUES (?, 0, ?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        balance = balance - ?,
+                        last_bj_date = ?,
+                        bj_plays_today = ?
+                    """,
+                    (uid, d_str, new_plays, bet_amount, d_str, new_plays)
+                )
+
             await db.commit()
 
-        await interaction.client.get_cog("BlackjackPvP").start_game(p1, p2, self.bet, interaction.guild, interaction.message)
+        self.resolved = True
+        self.stop()
+
+        cog = interaction.client.get_cog("BlackjackPvP")
+        target_message = self.message or interaction.message
+        if cog:
+            await cog.start_game(p1, p2, self.bet, interaction.guild, target_message)
+        else:
+            await interaction.followup.send("❌ Ког BlackjackPvP не найден.", ephemeral=True)
 
     @discord.ui.button(label="Изменить ставку", style=discord.ButtonStyle.primary, emoji="✏️")
     async def change_bet(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(ChangeBetModal(self.bet, self.challenger, self.opponent, self.expected_user))
+        await interaction.response.send_modal(
+            ChangeBetModal(self.bet, self.challenger, self.opponent, self.expected_user, parent_view=self)
+        )
 
     @discord.ui.button(label="Отклонить", style=discord.ButtonStyle.secondary, emoji="✖️")
     async def decline(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -446,13 +531,17 @@ class ChallengeView(discord.ui.View):
         await interaction.response.edit_message(content="❌ Вызов отклонен.", view=self)
 
     async def on_timeout(self):
-        if self.message and not self.resolved:
-            for child in self.children:
-                child.disabled = True
+        if self.resolved:
+            return
+        self.resolved = True
+        for child in self.children:
+            child.disabled = True
+        if self.message:
             try:
                 await self.message.edit(content="⌛ Время принятия вызова истекло.", view=self)
             except discord.HTTPException:
                 pass
+
 
 class BlackjackPvP(commands.Cog):
     def __init__(self, bot):
@@ -460,15 +549,18 @@ class BlackjackPvP(commands.Cog):
 
     async def start_game(self, p1, p2, bet, guild, message):
         suits = ["♠", "♥", "♦", "♣"]
-        ranks = [("2", 2), ("3", 3), ("4", 4), ("5", 5), ("6", 6), ("7", 7), ("8", 8), ("9", 9), ("10", 10), ("J", 10), ("Q", 10), ("K", 10), ("A", 11)]
+        ranks = [
+            ("2", 2), ("3", 3), ("4", 4), ("5", 5), ("6", 6), ("7", 7),
+            ("8", 8), ("9", 9), ("10", 10), ("J", 10), ("Q", 10), ("K", 10), ("A", 11)
+        ]
         deck = [(r, s, v) for s in suits for r, v in ranks]
         random.shuffle(deck)
-        
+
         p1_hand = [deck.pop(), deck.pop()]
         p2_hand = [deck.pop(), deck.pop()]
 
         view = BlackjackPvPView(self.bot, bet, p1, p2, p1_hand, p2_hand, deck, guild)
-        
+
         if calculate_score(p1_hand) == 21 or calculate_score(p2_hand) == 21:
             await view.end_game(None, message)
             return
@@ -476,26 +568,27 @@ class BlackjackPvP(commands.Cog):
         file = await render_pvp_blackjack_image(
             p1, p2, p1_hand, p2_hand, bet, f"Ход: {p1.display_name}", p1.id
         )
-        
+
         embed = discord.Embed(description=f"Ход: {p1.display_name}", color=discord.Color.blue())
         embed.set_image(url="attachment://blackjack_pvp.png")
-        
-        if message:
-            await message.edit(content="🎮 Игра началась!", embed=embed, attachments=[file], view=view)
-            view.message = message
+
+        target_msg = message or view.message
+        if target_msg:
+            await target_msg.edit(content="🎮 Игра началась!", embed=embed, attachments=[file], view=view)
+            view.message = target_msg
 
     @app_commands.command(name="blackjack_pvp", description="Вызвать игрока на дуэль в Блэкджек")
     async def blackjack_pvp(self, interaction: discord.Interaction, opponent: discord.Member, bet: int):
         if opponent.bot or opponent.id == interaction.user.id:
             await interaction.response.send_message("❌ Выбери реального противника!", ephemeral=True)
             return
-        
+
         if bet <= 0:
             await interaction.response.send_message("❌ Ставка должна быть больше нуля!", ephemeral=True)
             return
 
         view = ChallengeView(interaction.user, opponent, bet, expected_user=opponent)
-        
+
         embed = discord.Embed(
             title="⚔️ Вызов на дуэль!",
             description=f"{interaction.user.mention} вызывает {opponent.mention} на игру в Блэкджек.\n\n"
@@ -503,9 +596,10 @@ class BlackjackPvP(commands.Cog):
                         f"{opponent.mention}, ты принимаешь вызов?",
             color=discord.Color.blurple()
         )
-        
+
         await interaction.response.send_message(content=opponent.mention, embed=embed, view=view)
         view.message = await interaction.original_response()
+
 
 async def setup(bot):
     await bot.add_cog(BlackjackPvP(bot))
