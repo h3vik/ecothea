@@ -1,0 +1,417 @@
+import discord
+from discord.ext import commands
+from discord import app_commands
+import aiosqlite
+import random
+import io
+import math
+import os
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont
+from datetime import datetime
+from core.config import DB_PATH
+
+# 🚀 ID РОЛИ ЛУДИКА (ЗАМЕНИ НА СВОЙ)
+LUDIK_ROLE_ID = 1575241609019265186
+
+# ==========================================
+# НАСТРОЙКИ РЕНДЕРА
+# ==========================================
+W, H = 1536, 1024
+BASE = Path(__file__).resolve().parent.parent 
+ASSETS_DIR = BASE / "assets"
+
+def font(size, bold=False):
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
+        "arialbd.ttf" if bold else "arial.ttf",
+        "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+    ]
+    for p in candidates:
+        try:
+            return ImageFont.truetype(p, size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
+def rounded(draw, xy, radius, fill, outline=None, width=1):
+    draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
+
+def fit_avatar(path, size=(327, 286)):
+    try:
+        im = Image.open(path).convert("RGB")
+    except Exception:
+        im = Image.new("RGB", (300, 300), "#303947")
+        
+    target_ratio = size[0] / size[1]
+    ratio = im.width / im.height
+    if ratio > target_ratio:
+        nw = int(im.height * target_ratio)
+        x = (im.width - nw) // 2
+        im = im.crop((x, 0, x + nw, im.height))
+    else:
+        nh = int(im.width / target_ratio)
+        y = (im.height - nh) // 2
+        im = im.crop((0, y, im.width, y + nh))
+    return im.resize(size, Image.Resampling.LANCZOS)
+
+def paste_rounded(base, avatar, xy, radius=15):
+    x, y = xy
+    mask = Image.new("L", avatar.size, 0)
+    md = ImageDraw.Draw(mask)
+    md.rounded_rectangle((0, 0, avatar.width-1, avatar.height-1), radius, fill=255)
+    base.paste(avatar, (x, y), mask)
+
+def draw_x(draw, x, y, size, color):
+    pad = size // 2
+    draw.line((x - pad, y - pad, x + pad, y + pad), fill=color, width=15)
+    draw.line((x + pad, y - pad, x - pad, y + pad), fill=color, width=15)
+
+def draw_o(draw, x, y, size, color):
+    pad = size // 2
+    draw.ellipse((x - pad, y - pad, x + pad, y + pad), outline=color, width=15)
+
+async def render_pvp_ttt_image(p1, p2, board, current_turn_id, status, winner_line=None):
+    p1_avatar_path = f"temp_p1_{p1.id}.png"
+    p2_avatar_path = f"temp_p2_{p2.id}.png"
+    
+    try:
+        await p1.display_avatar.replace(size=256).save(p1_avatar_path)
+        await p2.display_avatar.replace(size=256).save(p2_avatar_path)
+    except Exception:
+        pass
+
+    im = Image.new("RGB", (W, H), "#1c1c24")
+    d = ImageDraw.Draw(im)
+    
+    rounded(d, (24, 18, 1512, 978), 30, "#24232e", outline="#3b3850", width=3)
+
+    draw_x(d, 420, 80, 40, "#a185f6")
+    d.text((768, 80), "Крестики-нолики", font=font(60, True), fill="#a185f6", anchor="mm")
+    draw_x(d, 1116, 80, 40, "#a185f6")
+
+    d.text((768, 140), status, font=font(36, True), fill="#bba9eb", anchor="mm")
+
+    d.text((222, 200), p1.display_name, font=font(38, True), fill="#c8b8f3", anchor="mm")
+    avp1 = fit_avatar(p1_avatar_path, size=(300, 270))
+    paste_rounded(im, avp1, (72, 230), 15)
+    d = ImageDraw.Draw(im)
+    
+    rounded(d, (50, 520, 394, 750), 20, "#1c1c24", outline="#3b3850", width=2)
+    d.text((222, 550), "Символ:", font=font(28, True), fill="#c8b8f3", anchor="mm")
+    draw_x(d, 222, 650, 50, "#a185f6")
+
+    d.text((1324, 200), p2.display_name, font=font(38, True), fill="#c8b8f3", anchor="mm")
+    avp2 = fit_avatar(p2_avatar_path, size=(300, 270))
+    paste_rounded(im, avp2, (1164, 230), 15)
+    d = ImageDraw.Draw(im)
+    
+    rounded(d, (1152, 520, 1490, 750), 20, "#1c1c24", outline="#3b3850", width=2)
+    d.text((1321, 550), "Символ:", font=font(28, True), fill="#c8b8f3", anchor="mm")
+    draw_o(d, 1321, 650, 50, "#a185f6")
+
+    rounded(d, (434, 190, 1105, 750), 25, "#1c1c24", outline="#3b3850", width=3)
+    
+    bx, by = 470, 230
+    cell_w = 200
+    cell_h = 150
+    
+    for row in range(3):
+        for col in range(3):
+            x1 = bx + col * cell_w
+            y1 = by + row * cell_h
+            x2 = x1 + cell_w
+            y2 = y1 + cell_h
+            d.rounded_rectangle((x1 + 10, y1 + 10, x2 - 10, y2 - 10), radius=15, outline="#5a5a7a", width=2)
+
+    for i, cell in enumerate(board):
+        row = i // 3
+        col = i % 3
+        cx = bx + col * cell_w + cell_w // 2
+        cy = by + row * cell_h + cell_h // 2
+        
+        if winner_line and i in winner_line:
+            d.rounded_rectangle((cx - 70, cy - 60, cx + 70, cy + 60), radius=15, fill="#3b3850")
+
+        if cell == "X":
+            draw_x(d, cx, cy, 45, "#a185f6")
+        elif cell == "O":
+            draw_o(d, cx, cy, 45, "#a185f6")
+
+    rounded(d, (50, 820, 1488, 940), 20, "#1c1c24", outline="#3b3850", width=2)
+    d.ellipse((72, 855, 112, 895), fill="#5368df")
+    d.text((92, 875), "i", font=font(28, True), fill="white", anchor="mm")
+    d.text((150, 875), "Побеждает тот, кто первым соберёт 3 символа в ряд!", font=font(28, True), fill="#a69abb", anchor="lm")
+
+    buffer = io.BytesIO()
+    im.save(buffer, format="PNG", compress_level=1)
+    buffer.seek(0)
+    
+    try:
+        os.remove(p1_avatar_path)
+        os.remove(p2_avatar_path)
+    except: pass
+    
+    return discord.File(buffer, filename="tictactoe_pvp_final.png")
+
+def check_winner(board):
+    lines = [
+        (0, 1, 2), (3, 4, 5), (6, 7, 8),
+        (0, 3, 6), (1, 4, 7), (2, 5, 8),
+        (0, 4, 8), (2, 4, 6)
+    ]
+    for a, b, c in lines:
+        if board[a] != " " and board[a] == board[b] == board[c]:
+            return board[a], (a, b, c)
+    return None, None
+
+def is_full(board):
+    return all(cell != " " for cell in board)
+
+class TicTacToePvPButton(discord.ui.Button):
+    def __init__(self, position, game_view):
+        super().__init__(style=discord.ButtonStyle.secondary, label="⬜", row=position // 3)
+        self.position = position
+        self.game_view = game_view
+
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.user.id != self.game_view.current_turn: return
+        if self.game_view.finished or self.game_view.board[self.position] != " ": return
+
+        is_p1 = (interaction.user.id == self.game_view.p1.id)
+        mark = "X" if is_p1 else "O"
+        self.game_view.board[self.position] = mark
+        
+        winner, line = check_winner(self.game_view.board)
+        if winner:
+            await self.game_view.end_game(interaction, winner, line)
+            return
+        if is_full(self.game_view.board):
+            await self.game_view.end_game(interaction, "draw", None)
+            return
+
+        self.game_view.current_turn = self.game_view.p2.id if is_p1 else self.game_view.p1.id
+        await self.game_view.update_board(interaction)
+
+class TicTacToePvPView(discord.ui.View):
+    def __init__(self, bot, bet, p1, p2, guild):
+        super().__init__(timeout=120.0)
+        self.bot = bot
+        self.bet = bet
+        self.p1 = p1
+        self.p2 = p2
+        self.guild = guild
+        self.board = [" " for _ in range(9)]
+        self.current_turn = p1.id
+        self.finished = False
+        self.message = None
+
+        for i in range(9):
+            self.add_item(TicTacToePvPButton(i, self))
+
+    async def update_board(self, interaction):
+        turn_name = self.p1.display_name if self.current_turn == self.p1.id else self.p2.display_name
+        file = await render_pvp_ttt_image(self.p1, self.p2, self.board, self.current_turn, f"Ход: {turn_name}")
+        
+        embed = discord.Embed(
+            title=f"Ход: {turn_name}",
+            description=f"💰 **Банк:** {self.bet * 2:,} монет\n"
+                        f"🏆 **За победу:** +{self.bet:,} монет",
+            color=discord.Color.blurple()
+        )
+        embed.set_image(url="attachment://tictactoe_pvp_final.png")
+        
+        if interaction.response.is_done():
+            await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
+        else:
+            await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
+
+    async def end_game(self, interaction, winner, line):
+        self.finished = True
+        for child in self.children: child.disabled = True
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            if winner == "X":
+                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p1.id))
+                await db.commit()
+                text = f"🏆 {self.p1.display_name} побеждает!\n💰 Получено: **{self.bet * 2:,}** монет"
+                color = discord.Color.green()
+            elif winner == "O":
+                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
+                await db.commit()
+                text = f"🏆 {self.p2.display_name} побеждает!\n💰 Получено: **{self.bet * 2:,}** монет"
+                color = discord.Color.green()
+            else:
+                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p1.id))
+                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p2.id))
+                await db.commit()
+                text = f"🤝 Ничья!\n🔄 Ставки возвращены по **{self.bet:,}** монет"
+                color = discord.Color.light_grey()
+
+        file = await render_pvp_ttt_image(self.p1, self.p2, self.board, None, text, line)
+        embed = discord.Embed(description=text, color=color)
+        embed.set_image(url="attachment://tictactoe_pvp_final.png")
+        
+        if interaction.response.is_done():
+            await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
+        else:
+            await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
+        self.stop()
+
+class ChangeBetModal(discord.ui.Modal, title="Изменить ставку"):
+    def __init__(self, original_bet, challenger, opponent, expected_user):
+        super().__init__()
+        self.challenger = challenger
+        self.opponent = opponent
+        self.expected_user = expected_user
+        self.bet_input = discord.ui.TextInput(label="Новая ставка", placeholder=f"Текущая: {original_bet}", max_length=10)
+        self.add_item(self.bet_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            new_bet = int(self.bet_input.value)
+            if new_bet <= 0: raise ValueError
+        except ValueError:
+            await interaction.response.send_message("❌ Ставка должна быть положительным числом!", ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        new_expected_user = self.challenger if interaction.user.id == self.opponent.id else self.opponent
+        view = ChallengeView(self.challenger, self.opponent, new_bet, expected_user=new_expected_user)
+        
+        embed = discord.Embed(
+            title="⚔️ Встречное предложение!",
+            description=f"{interaction.user.mention} предлагает сыграть на **{new_bet:,}** монет.\n\n{new_expected_user.mention}, вы согласны?",
+            color=discord.Color.orange()
+        )
+        
+        msg = await interaction.followup.send(content=new_expected_user.mention, embed=embed, view=view)
+        view.message = msg
+
+class ChallengeView(discord.ui.View):
+    def __init__(self, challenger, opponent, bet, expected_user):
+        super().__init__(timeout=120)
+        self.challenger = challenger
+        self.opponent = opponent
+        self.bet = bet
+        self.expected_user = expected_user
+        self.message = None
+        self.resolved = False
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.expected_user.id:
+            await interaction.response.send_message("Это предложение не для вас.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Принять", style=discord.ButtonStyle.success, emoji="🎮")
+    async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if self.resolved: return
+        self.resolved = True
+        self.stop()
+
+        await interaction.response.defer()
+        p1, p2 = self.challenger, self.opponent
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            
+            async with db.execute("SELECT ttt_pvp_min_bet, ttt_pvp_max_bet, ttt_pvp_daily_limit FROM settings WHERE id = 1") as cursor:
+                min_bet, max_bet, daily_limit = await cursor.fetchone()
+
+            if self.bet < min_bet or self.bet > max_bet:
+                await interaction.followup.send(f"❌ Ставка должна быть от {min_bet:,} до {max_bet:,}.", ephemeral=True)
+                return
+
+            for player in [p1, p2]:
+                # 🚀 ПРОВЕРКА РОЛИ ЛУДИКА
+                has_ludik_role = any(r.id == LUDIK_ROLE_ID for r in player.roles)
+                actual_limit = daily_limit * 2 if has_ludik_role else daily_limit
+
+                async with db.execute("SELECT last_ttt_date, ttt_wins_today FROM users WHERE user_id = ?", (player.id,)) as cursor:
+                    row = await cursor.fetchone()
+                    last_date, wins_today = row if row else ("", 0)
+                
+                if last_date != today_str:
+                    await db.execute("UPDATE users SET last_ttt_date = ?, ttt_wins_today = 0 WHERE user_id = ?", (today_str, player.id))
+                    wins_today = 0
+                
+                if wins_today >= actual_limit:
+                    await interaction.followup.send(f"❌ {player.mention} достиг дневного лимита в **{actual_limit}** побед в PvP Крестиках!", ephemeral=True)
+                    return
+                
+                await db.execute("UPDATE users SET ttt_wins_today = ttt_wins_today + 1 WHERE user_id = ?", (player.id,))
+
+            async with db.execute("SELECT balance FROM users WHERE user_id = ?", (p1.id,)) as cursor:
+                p1_bal = (await cursor.fetchone())[0]
+            async with db.execute("SELECT balance FROM users WHERE user_id = ?", (p2.id,)) as cursor:
+                p2_bal = (await cursor.fetchone())[0]
+
+            if p1_bal < self.bet or p2_bal < self.bet:
+                await interaction.followup.send("❌ У кого-то из игроков недостаточно средств!", ephemeral=True)
+                return
+
+            await db.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (self.bet, p1.id))
+            await db.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (self.bet, p2.id))
+            await db.commit()
+
+        await interaction.client.get_cog("TicTacToePvP").start_game(p1, p2, self.bet, interaction.guild, interaction.message)
+
+    @discord.ui.button(label="Изменить ставку", style=discord.ButtonStyle.primary, emoji="✏️")
+    async def change_bet(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(ChangeBetModal(self.bet, self.challenger, self.opponent, self.expected_user))
+
+    @discord.ui.button(label="Отклонить", style=discord.ButtonStyle.secondary, emoji="✖️")
+    async def decline(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.resolved = True
+        self.stop()
+        for child in self.children: child.disabled = True
+        await interaction.response.edit_message(content="❌ Вызов отклонен.", view=self)
+
+class TicTacToePvP(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+
+    async def start_game(self, p1, p2, bet, guild, message):
+        view = TicTacToePvPView(self.bot, bet, p1, p2, guild)
+        file = await render_pvp_ttt_image(p1, p2, view.board, p1.id, f"Ход: {p1.display_name}")
+        
+        embed = discord.Embed(
+            title=f"Ход: {p1.display_name}",
+            description=f"💰 **Банк:** {bet * 2:,} монет\n"
+                        f"🏆 **За победу:** +{bet:,} монет",
+            color=discord.Color.blurple()
+        )
+        embed.set_image(url="attachment://tictactoe_pvp_final.png")
+        
+        if message:
+            await message.edit(content="🎮 Игра началась!", embed=embed, attachments=[file], view=view)
+            view.message = message
+
+    @app_commands.command(name="tictactoe_pvp", description="Вызвать игрока на дуэль в Крестики-Нолики")
+    async def pvp_ttt(self, interaction: discord.Interaction, opponent: discord.Member, bet: int):
+        if opponent.bot or opponent.id == interaction.user.id:
+            await interaction.response.send_message("❌ Выбери противника!", ephemeral=True)
+            return
+        
+        if bet <= 0:
+            await interaction.response.send_message("❌ Ставка должна быть больше нуля!", ephemeral=True)
+            return
+
+        view = ChallengeView(interaction.user, opponent, bet, expected_user=opponent)
+        
+        embed = discord.Embed(
+            title="⚔️ Вызов на дуэль!",
+            description=f"{interaction.user.mention} вызывает {opponent.mention} на игру в Крестики-Нолики.\n\n"
+                        f"Ставка: **{bet:,}** монет.\n\n"
+                        f"{opponent.mention}, ты принимаешь вызов?",
+            color=discord.Color.blurple()
+        )
+        
+        await interaction.response.send_message(content=opponent.mention, embed=embed, view=view)
+        view.message = await interaction.original_response()
+
+async def setup(bot):
+    await bot.add_cog(TicTacToePvP(bot))
