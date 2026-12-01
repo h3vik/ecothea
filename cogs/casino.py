@@ -317,4 +317,124 @@ class BlackjackVisualView(discord.ui.View):
             await self.end_game(interaction, "lose")
 
     @discord.ui.button(label="Удвоить", style=discord.ButtonStyle.primary, emoji="💰")
-    async def double_down(self, interaction: discord.Inter
+    async def double_down(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute("SELECT balance FROM users WHERE user_id = ?", (self.user_id,)) as cursor:
+                row = await cursor.fetchone()
+                balance = row[0] if row else 0
+
+            if balance < self.bet:
+                await interaction.followup.send("❌ Недостаточно средств для удвоения!", ephemeral=True)
+                return
+
+            await db.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (self.bet, self.user_id))
+            await db.commit()
+
+        self.bet *= 2
+        self.player_hand.append(self.deck.pop())
+
+        while calculate_score(self.dealer_hand) < 17:
+            self.dealer_hand.append(self.deck.pop())
+
+        player_score = calculate_score(self.player_hand)
+        dealer_score = calculate_score(self.dealer_hand)
+
+        if player_score > 21:
+            await self.end_game(interaction, "lose")
+        elif dealer_score > 21 or player_score > dealer_score:
+            await self.end_game(interaction, "win")
+        elif player_score == dealer_score:
+            await self.end_game(interaction, "draw")
+        else:
+            await self.end_game(interaction, "lose")
+
+class CasinoVisual(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+
+    @app_commands.command(name="blackjack", description="Сыграть в Блэкджек с красивой картинкой")
+    async def blackjack_visual(self, interaction: discord.Interaction, bet: int):
+        async with aiosqlite.connect(DB_PATH) as db:
+            today_str = datetime.now().strftime("%Y-%m-%d")
+
+            async with db.execute("SELECT currency_symbol, bj_min_bet, bj_max_bet, bj_daily_limit FROM settings WHERE id = 1") as cursor:
+                row = await cursor.fetchone()
+                symbol, min_bet, max_bet, daily_limit = row
+
+            has_ludik_role = any(r.id == LUDIK_ROLE_ID for r in interaction.user.roles)
+            actual_limit = daily_limit * 2 if has_ludik_role else daily_limit
+            actual_max_bet = max_bet * 2 if has_ludik_role else max_bet
+
+            if bet < min_bet:
+                await interaction.response.send_message(f"❌ Минимальная ставка — **{min_bet:,}** {symbol}.", ephemeral=True)
+                return
+            if bet > actual_max_bet:
+                await interaction.response.send_message(f"❌ Максимальная ставка — **{actual_max_bet:,}** {symbol}.", ephemeral=True)
+                return
+
+            async with db.execute("SELECT last_bj_date, bj_plays_today, balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
+                user_row = await cursor.fetchone()
+                if not user_row:
+                    await db.execute("INSERT INTO users (user_id, balance) VALUES (?, 0)", (interaction.user.id,))
+                    await db.commit()
+                    last_date, plays_today, balance = "", 0, 0
+                else:
+                    last_date, plays_today, balance = user_row
+
+            if last_date != today_str:
+                await db.execute("UPDATE users SET last_bj_date = ?, bj_plays_today = 0 WHERE user_id = ?", (today_str, interaction.user.id))
+                await db.commit()
+                plays_today = 0
+
+            if plays_today >= actual_limit:
+                await interaction.response.send_message(f"❌ Вы достигли дневного лимита в **{actual_limit}** игр в Блэкджек!", ephemeral=True)
+                return
+
+            if balance < bet:
+                await interaction.response.send_message(f"❌ Недостаточно средств! Баланс: {balance:,}", ephemeral=True)
+                return
+
+            await db.execute("UPDATE users SET balance = balance - ?, bj_plays_today = bj_plays_today + 1 WHERE user_id = ?", (bet, interaction.user.id))
+            await advance_casino_quest(db, interaction.user.id)
+            await db.commit()
+
+        suits = ["♠", "♥", "♦", "♣"]
+        ranks = [("2", 2), ("3", 3), ("4", 4), ("5", 5), ("6", 6), ("7", 7), ("8", 8), ("9", 9), ("10", 10), ("J", 10), ("Q", 10), ("K", 10), ("A", 11)]
+        deck = [(r, s, v) for s in suits for r, v in ranks]
+        random.shuffle(deck)
+
+        player_hand = [deck.pop(), deck.pop()]
+        dealer_hand = [deck.pop(), deck.pop()]
+
+        player_score = calculate_score(player_hand)
+
+        if player_score == 21:
+            async with aiosqlite.connect(DB_PATH) as db:
+                win_amount = int(bet * 2.5)
+                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (win_amount, interaction.user.id))
+                await db.commit()
+
+            player = interaction.user
+            dealer = self.bot.user
+            file = await render_blackjack_image(player, dealer, player_hand, dealer_hand, bet, symbol, "БЛЭКДЖЕК!", hide_dealer=False)
+            embed = discord.Embed(description=f"Вы выиграли **{win_amount - bet:,}**!", color=discord.Color.gold())
+            embed.set_image(url="attachment://blackjack.png")
+            await interaction.response.send_message(embed=embed, file=file)
+            return
+
+        view = BlackjackVisualView(self.bot, bet, symbol, player_hand, dealer_hand, deck, interaction.user.id, interaction.guild)
+
+        player = interaction.user
+        dealer = self.bot.user
+        file = await render_blackjack_image(player, dealer, player_hand, dealer_hand, bet, symbol, "Ваш ход", hide_dealer=True)
+
+        embed = discord.Embed(description="Выберите действие", color=discord.Color.blue())
+        embed.set_image(url="attachment://blackjack.png")
+
+        await interaction.response.send_message(embed=embed, file=file, view=view)
+        view.message = await interaction.original_response()
+
+async def setup(bot):
+    await bot.add_cog(CasinoVisual(bot))
