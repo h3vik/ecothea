@@ -2,9 +2,7 @@ import discord
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
-import random
 import io
-import os
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from datetime import datetime
@@ -39,9 +37,11 @@ def rounded(draw, xy, radius, fill, outline=None, width=1):
     draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
 
 
-def fit_avatar(path, size=(327, 286)):
+def fit_avatar_from_bytes(raw_bytes: bytes | None, size=(327, 286)) -> Image.Image:
     try:
-        im = Image.open(path).convert("RGB")
+        if not raw_bytes:
+            raise ValueError("Empty avatar bytes")
+        im = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
     except Exception:
         im = Image.new("RGB", (300, 300), "#303947")
 
@@ -77,19 +77,19 @@ def draw_o(draw, x, y, size, color):
     draw.ellipse((x - pad, y - pad, x + pad, y + pad), outline=color, width=15)
 
 
-async def render_pvp_ttt_image(p1, p2, board, current_turn_id, status, winner_line=None):
-    p1_avatar_path = f"temp_p1_{p1.id}.png"
-    p2_avatar_path = f"temp_p2_{p2.id}.png"
-
+async def fetch_avatar_bytes(user: discord.abc.User) -> bytes | None:
     try:
-        await p1.display_avatar.replace(size=256).save(p1_avatar_path)
+        buf = io.BytesIO()
+        await user.display_avatar.replace(size=256).save(buf)
+        return buf.getvalue()
     except Exception:
-        pass
-    try:
-        await p2.display_avatar.replace(size=256).save(p2_avatar_path)
-    except Exception:
-        pass
+        return None
 
+
+def render_pvp_ttt_image(
+    p1, p2, board, current_turn_id, status, winner_line=None,
+    p1_avatar_bytes: bytes | None = None, p2_avatar_bytes: bytes | None = None
+):
     im = Image.new("RGB", (W, H), "#1c1c24")
     d = ImageDraw.Draw(im)
 
@@ -102,19 +102,19 @@ async def render_pvp_ttt_image(p1, p2, board, current_turn_id, status, winner_li
     d.text((768, 140), status, font=font(36, True), fill="#bba9eb", anchor="mm")
 
     d.text((222, 200), p1.display_name, font=font(38, True), fill="#c8b8f3", anchor="mm")
-    avp1 = fit_avatar(p1_avatar_path, size=(300, 270))
+    avp1 = fit_avatar_from_bytes(p1_avatar_bytes, size=(300, 270))
     paste_rounded(im, avp1, (72, 230), 15)
-    d = ImageDraw.Draw(im)
 
+    d = ImageDraw.Draw(im)
     rounded(d, (50, 520, 394, 750), 20, "#1c1c24", outline="#3b3850", width=2)
     d.text((222, 550), "Символ:", font=font(28, True), fill="#c8b8f3", anchor="mm")
     draw_x(d, 222, 650, 50, "#a185f6")
 
     d.text((1324, 200), p2.display_name, font=font(38, True), fill="#c8b8f3", anchor="mm")
-    avp2 = fit_avatar(p2_avatar_path, size=(300, 270))
+    avp2 = fit_avatar_from_bytes(p2_avatar_bytes, size=(300, 270))
     paste_rounded(im, avp2, (1164, 230), 15)
-    d = ImageDraw.Draw(im)
 
+    d = ImageDraw.Draw(im)
     rounded(d, (1152, 520, 1490, 750), 20, "#1c1c24", outline="#3b3850", width=2)
     d.text((1321, 550), "Символ:", font=font(28, True), fill="#c8b8f3", anchor="mm")
     draw_o(d, 1321, 650, 50, "#a185f6")
@@ -156,13 +156,6 @@ async def render_pvp_ttt_image(p1, p2, board, current_turn_id, status, winner_li
     im.save(buffer, format="PNG", compress_level=1)
     buffer.seek(0)
 
-    for path in (p1_avatar_path, p2_avatar_path):
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-        except Exception:
-            pass
-
     return discord.File(buffer, filename="tictactoe_pvp_final.png")
 
 
@@ -189,60 +182,93 @@ class TicTacToePvPButton(discord.ui.Button):
         self.game_view = game_view
 
     async def callback(self, interaction: discord.Interaction):
+        if interaction.user.id not in (self.game_view.p1.id, self.game_view.p2.id):
+            await interaction.response.send_message("❌ Вы не участвуете в этой дуэли!", ephemeral=True)
+            return
+
         if interaction.user.id != self.game_view.current_turn:
             await interaction.response.send_message("❌ Сейчас не ваш ход!", ephemeral=True)
             return
+
         if self.game_view.finished or self.game_view.board[self.position] != " ":
             await interaction.response.defer()
             return
 
-        await interaction.response.defer()
-
-        is_p1 = (interaction.user.id == self.game_view.p1.id)
-        mark = "X" if is_p1 else "O"
-        self.game_view.board[self.position] = mark
-
-        winner, line = check_winner(self.game_view.board)
-        if winner:
-            await self.game_view.end_game(interaction, winner, line)
-            return
-        if is_full(self.game_view.board):
-            await self.game_view.end_game(interaction, "draw", None)
+        if self.game_view.busy:
+            await interaction.response.defer()
             return
 
-        self.game_view.current_turn = self.game_view.p2.id if is_p1 else self.game_view.p1.id
-        await self.game_view.update_board(interaction)
+        self.game_view.busy = True
+        try:
+            await interaction.response.defer()
+
+            is_p1 = (interaction.user.id == self.game_view.p1.id)
+            mark = "X" if is_p1 else "O"
+            self.game_view.board[self.position] = mark
+
+            winner, line = check_winner(self.game_view.board)
+            if winner:
+                await self.game_view.end_game(interaction, winner, line)
+                return
+            if is_full(self.game_view.board):
+                await self.game_view.end_game(interaction, "draw", None)
+                return
+
+            self.game_view.current_turn = self.game_view.p2.id if is_p1 else self.game_view.p1.id
+            await self.game_view.update_board(interaction)
+        finally:
+            self.game_view.busy = False
 
 
 class TicTacToePvPView(discord.ui.View):
-    def __init__(self, bot, bet, p1, p2, guild):
+    def __init__(
+        self, bot, bet, p1, p2, guild,
+        p1_avatar_bytes: bytes | None = None, p2_avatar_bytes: bytes | None = None
+    ):
         super().__init__(timeout=120.0)
         self.bot = bot
         self.bet = bet
         self.p1 = p1
         self.p2 = p2
         self.guild = guild
+        self.p1_avatar_bytes = p1_avatar_bytes
+        self.p2_avatar_bytes = p2_avatar_bytes
         self.board = [" " for _ in range(9)]
         self.current_turn = p1.id
         self.finished = False
+        self.busy = False
         self.message = None
 
         for i in range(9):
             self.add_item(TicTacToePvPButton(i, self))
 
+    def _build_file(self, status: str, turn_id: int | None, winner_line=None) -> discord.File:
+        return render_pvp_ttt_image(
+            self.p1,
+            self.p2,
+            self.board,
+            turn_id,
+            status,
+            winner_line=winner_line,
+            p1_avatar_bytes=self.p1_avatar_bytes,
+            p2_avatar_bytes=self.p2_avatar_bytes,
+        )
+
     async def _apply_board_update(self, interaction, embed, file):
-        target_msg = self.message or interaction.message
+        if interaction is not None and interaction.response.is_done():
+            try:
+                await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
+                return
+            except discord.HTTPException:
+                pass
+
+        target_msg = self.message or (interaction.message if interaction else None)
         if target_msg:
             await target_msg.edit(embed=embed, attachments=[file], view=self)
-        elif interaction:
-            if interaction.response.is_done():
-                await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
-            else:
-                await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
 
     async def update_board(self, interaction):
         turn_name = self.p1.display_name if self.current_turn == self.p1.id else self.p2.display_name
-        file = await render_pvp_ttt_image(self.p1, self.p2, self.board, self.current_turn, f"Ход: {turn_name}")
+        file = self._build_file(f"Ход: {turn_name}", self.current_turn)
 
         embed = discord.Embed(
             title=f"Ход: {turn_name}",
@@ -294,7 +320,7 @@ class TicTacToePvPView(discord.ui.View):
                 text = f"🤝 Ничья!\n🔄 Ставки возвращены по **{self.bet:,}** монет"
                 color = discord.Color.light_grey()
 
-        file = await render_pvp_ttt_image(self.p1, self.p2, self.board, None, text, line)
+        file = self._build_file(text, None, winner_line=line)
         embed = discord.Embed(description=text, color=color)
         embed.set_image(url="attachment://tictactoe_pvp_final.png")
         await self._apply_board_update(interaction, embed, file)
@@ -481,8 +507,17 @@ class TicTacToePvP(commands.Cog):
         self.bot = bot
 
     async def start_game(self, p1, p2, bet, guild, message):
-        view = TicTacToePvPView(self.bot, bet, p1, p2, guild)
-        file = await render_pvp_ttt_image(p1, p2, view.board, p1.id, f"Ход: {p1.display_name}")
+        p1_avatar_bytes = await fetch_avatar_bytes(p1)
+        p2_avatar_bytes = await fetch_avatar_bytes(p2)
+
+        view = TicTacToePvPView(
+            self.bot, bet, p1, p2, guild,
+            p1_avatar_bytes=p1_avatar_bytes, p2_avatar_bytes=p2_avatar_bytes
+        )
+        file = render_pvp_ttt_image(
+            p1, p2, view.board, p1.id, f"Ход: {p1.display_name}",
+            p1_avatar_bytes=p1_avatar_bytes, p2_avatar_bytes=p2_avatar_bytes
+        )
 
         embed = discord.Embed(
             title=f"Ход: {p1.display_name}",
