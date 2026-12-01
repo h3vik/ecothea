@@ -4,8 +4,37 @@ from discord import app_commands
 import aiosqlite
 import datetime
 import asyncio
+import re
 import uuid
 from core.config import DB_PATH
+
+
+def parse_role_ids(raw_text: str) -> set[int]:
+    """Извлекает числовые ID ролей из строки (через запятую, пробел, перенос строки)."""
+    if not raw_text or not raw_text.strip():
+        return set()
+    return {int(match) for match in re.findall(r"\d+", raw_text)}
+
+
+def parse_item_tokens(raw_text: str) -> tuple[set[int], set[str]]:
+    """Разбирает строку предметов-исключений на числовые ID и текстовые названия."""
+    if not raw_text or not raw_text.strip():
+        return set(), set()
+
+    item_ids: set[int] = set()
+    item_names: set[str] = set()
+
+    for part in re.split(r"[,\n;]+", raw_text):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        if cleaned.isdigit():
+            item_ids.add(int(cleaned))
+        else:
+            item_names.add(cleaned.casefold())
+
+    return item_ids, item_names
+
 
 # --- ФОНОВАЯ ЗАДАЧА ДЛЯ СНЯТИЯ РОЛЕЙ ---
 async def remove_advantage_roles(guild: discord.Guild, role_ids: list, channel: discord.TextChannel):
@@ -18,7 +47,7 @@ async def remove_advantage_roles(guild: discord.Guild, role_ids: list, channel: 
             try:
                 await member.remove_roles(*roles_to_remove, reason="Сброс сезона экономики")
                 removed_count += 1
-                await asyncio.sleep(1.0) 
+                await asyncio.sleep(1.0)
             except discord.Forbidden:
                 pass
             except Exception as e:
@@ -35,9 +64,29 @@ async def remove_advantage_roles(guild: discord.Guild, role_ids: list, channel: 
         except Exception:
             pass
 
+
 # --- МОДАЛКА ДЛЯ ПОДТВЕРЖДЕНИЯ СБРОСА ---
 class ResetSeasonModal(discord.ui.Modal, title="Подтверждение сброса сезона"):
-    confirm_word = discord.ui.TextInput(label="Введите слово RESET", placeholder="RESET", max_length=10)
+    confirm_word = discord.ui.TextInput(
+        label="Введите слово RESET",
+        placeholder="RESET",
+        max_length=10,
+        required=True
+    )
+    excluded_roles = discord.ui.TextInput(
+        label="Роли-исключения (ID через запятую)",
+        placeholder="Например: 123456789012345678, 987654321098765432 (опционально)",
+        style=discord.TextStyle.paragraph,
+        required=False,
+        max_length=1000
+    )
+    excluded_items = discord.ui.TextInput(
+        label="Предметы-исключения (ID или названия)",
+        placeholder="Например: 1, 4 или Ключ, VIP-билет (опционально)",
+        style=discord.TextStyle.paragraph,
+        required=False,
+        max_length=1000
+    )
 
     async def on_submit(self, interaction: discord.Interaction):
         if self.confirm_word.value.strip().upper() != "RESET":
@@ -45,7 +94,10 @@ class ResetSeasonModal(discord.ui.Modal, title="Подтверждение сб�
             return
 
         await interaction.response.defer(ephemeral=True)
-        
+
+        exempt_role_ids = parse_role_ids(self.excluded_roles.value)
+        exempt_item_ids, exempt_item_names = parse_item_tokens(self.excluded_items.value)
+
         now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         season_id = datetime.datetime.now().strftime("%Y_%m_%d")
         guild = interaction.guild
@@ -76,15 +128,30 @@ class ResetSeasonModal(discord.ui.Modal, title="Подтверждение сб�
 
             role_ids_to_remove = set()
             async with db.execute("SELECT role_id FROM role_multipliers") as cursor:
-                async for row in cursor: role_ids_to_remove.add(row[0])
+                async for row in cursor:
+                    if row[0]:
+                        role_ids_to_remove.add(row[0])
             async with db.execute("SELECT role_id FROM shop_items WHERE is_protected = 1 AND role_id IS NOT NULL") as cursor:
-                async for row in cursor: role_ids_to_remove.add(row[0])
+                async for row in cursor:
+                    if row[0]:
+                        role_ids_to_remove.add(row[0])
 
             # ИСПРАВЛЕНИЕ: Ищем роли по частичному совпадению
             special_role_names = ["Нищий"]
             for role in guild.roles:
                 if any(name in role.name for name in special_role_names):
                     role_ids_to_remove.add(role.id)
+
+            # Применяем исключения по ролям
+            role_ids_to_remove -= exempt_role_ids
+
+            # Собираем итоговый список ID предметов-исключений из shop_items
+            final_exempt_item_ids = set(exempt_item_ids)
+            if exempt_item_names:
+                async with db.execute("SELECT id, name FROM shop_items") as cursor:
+                    async for item_id, item_name in cursor:
+                        if item_name and item_name.casefold() in exempt_item_names:
+                            final_exempt_item_ids.add(item_id)
 
             # 🚀 ДОБАВЛЕН СБРОС ДЛЯ ПАРАЗИТА
             await db.execute("""
@@ -94,8 +161,16 @@ class ResetSeasonModal(discord.ui.Modal, title="Подтверждение сб�
                     tickets = 0, bj_plays_today = 0, ttt_wins_today = 0, cases_opened = 0,
                     parasite_earned = 0, has_parasite_role_ever = 0
             """)
-            
-            await db.execute("DELETE FROM inventory")
+
+            if final_exempt_item_ids:
+                placeholders = ",".join("?" for _ in final_exempt_item_ids)
+                await db.execute(
+                    f"DELETE FROM inventory WHERE item_id IS NULL OR item_id NOT IN ({placeholders})",
+                    tuple(final_exempt_item_ids)
+                )
+            else:
+                await db.execute("DELETE FROM inventory")
+
             await db.execute("DELETE FROM user_quests")
             await db.execute("DELETE FROM role_multipliers")
             await db.commit()
@@ -106,10 +181,21 @@ class ResetSeasonModal(discord.ui.Modal, title="Подтверждение сб�
             name = member.display_name if member else "Неизвестный"
             top_list += f"{i}. **{name}** — {bal:,} монет\n"
 
+        roles_info = (
+            ", ".join(f"<@&{rid}>" for rid in sorted(exempt_role_ids))
+            if exempt_role_ids else "нет"
+        )
+        items_info = (
+            ", ".join(f"`ID:{iid}`" for iid in sorted(final_exempt_item_ids))
+            if final_exempt_item_ids else "нет"
+        )
+
         embed = discord.Embed(
             title="🔄 Сезон успешно сброшен!",
             description=f"**ID сезона:** `{season_id}`\n\n"
                         f"### 🏆 Топ-3 на момент сброса:\n{top_list}\n"
+                        f"**Роли-исключения:** {roles_info}\n"
+                        f"**Предметы-исключения:** {items_info}\n\n"
                         f"*Экономика обнулена. В фоне запущено снятие ролей...*",
             color=discord.Color.green()
         )
@@ -119,19 +205,20 @@ class ResetSeasonModal(discord.ui.Modal, title="Подтверждение сб�
             bot = interaction.client
             bot.loop.create_task(remove_advantage_roles(guild, list(role_ids_to_remove), channel))
 
+
 # --- ФУНКЦИЯ ДЛЯ ГЕНЕРАЦИИ КРАСИВОГО EMBED'А ИСТОРИИ ---
 def generate_history_embed(history_data, page):
     season = history_data[page]
     season_id = season[0][0]
     date_str = season[0][4]
-    
+
     season_number = len(history_data) - page
-    
+
     try:
         dt = datetime.datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S")
         month = dt.month
         year = dt.year
-        
+
         if month in [12, 1, 2]:
             season_name = "❄️ Зима"
             season_year = f"{year}/{year + 1}" if month == 12 else f"{year - 1}/{year}"
@@ -144,7 +231,7 @@ def generate_history_embed(history_data, page):
         else:
             season_name = "🍂 Осень"
             season_year = str(year)
-            
+
         period_text = f"**{season_name} {season_year}**"
     except Exception:
         period_text = f"Сезон {season_id}"
@@ -164,6 +251,7 @@ def generate_history_embed(history_data, page):
 
     return embed
 
+
 # --- КНОПКИ ПАГИНАЦИИ ИСТОРИИ ---
 class HistoryPageButton(discord.ui.Button):
     def __init__(self, label, new_page, current_page, history_data):
@@ -178,6 +266,7 @@ class HistoryPageButton(discord.ui.Button):
         view = HistoryView(self.history_data, self.new_page)
         await interaction.response.edit_message(embed=embed, view=view)
 
+
 # --- ВЬЮ ДЛЯ ИСТОРИИ СЕЗОНОВ ---
 class HistoryView(discord.ui.View):
     def __init__(self, history_data, page=0):
@@ -189,6 +278,7 @@ class HistoryView(discord.ui.View):
             self.add_item(HistoryPageButton("◀ Предыдущий сезон", self.page - 1, self.page, self.history_data))
         if self.page < len(self.history_data) - 1:
             self.add_item(HistoryPageButton("Следующий сезон ▶", self.page + 1, self.page, self.history_data))
+
 
 # --- ВСПОМОГАТЕЛЬНАЯ ФУНКЦИЯ ДЛЯ ОТПРАВКИ ИСТОРИИ ---
 async def show_history_menu(interaction: discord.Interaction):
@@ -211,6 +301,7 @@ async def show_history_menu(interaction: discord.Interaction):
     embed = generate_history_embed(history_data, 0)
     view = HistoryView(history_data, 0)
     await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+
 
 # --- ПАНЕЛЬ УПРАВЛЕНИЯ (АДМИН) ---
 class SeasonAdminView(discord.ui.View):
@@ -248,6 +339,7 @@ class SeasonAdminView(discord.ui.View):
     async def season_history(self, interaction: discord.Interaction, button: discord.ui.Button):
         await show_history_menu(interaction)
 
+
 class SeasonAdmin(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -266,6 +358,7 @@ class SeasonAdmin(commands.Cog):
     @app_commands.command(name="season_history", description="Посмотреть историю прошлых сезонов")
     async def season_history_public(self, interaction: discord.Interaction):
         await show_history_menu(interaction)
+
 
 async def setup(bot):
     await bot.add_cog(SeasonAdmin(bot))
