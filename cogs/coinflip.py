@@ -19,23 +19,42 @@ LUDIK_ROLE_ID = 123456789012345678
 W, H = 512, 512
 BASE = Path(__file__).resolve().parent.parent
 COIN_DIR = BASE / "assets"
+FONT_CACHE = {}
 
 
-def font(size, bold=False):
-    font_name = "arialbd.ttf" if bold else "arial.ttf"
+def get_font(size: int, bold: bool = False):
+    key = (size, bold)
+    if key in FONT_CACHE:
+        return FONT_CACHE[key]
+
     candidates = [
-        str(COIN_DIR / font_name),
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
-        font_name,
-        "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+        COIN_DIR / ("font_bold.ttf" if bold else "font.ttf"),
+        COIN_DIR / ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"),
+        COIN_DIR / ("arialbd.ttf" if bold else "arial.ttf"),
+        COIN_DIR / ("Arial_Bold.ttf" if bold else "Arial.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+        Path("C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf"),
     ]
+
     for p in candidates:
         try:
-            return ImageFont.truetype(p, size)
-        except OSError:
-            pass
-    return ImageFont.load_default()
+            if p.exists() and p.is_file():
+                loaded = ImageFont.truetype(str(p), size=size)
+                FONT_CACHE[key] = loaded
+                return loaded
+        except OSError as e:
+            print(f"[coinflip] Не удалось загрузить шрифт {p}: {e}")
+            continue
+
+    print(f"[coinflip] ВНИМАНИЕ: TTF-шрифт не найден! Проверь папку {COIN_DIR} — используется load_default()")
+    fallback = ImageFont.load_default()
+    FONT_CACHE[key] = fallback
+    return fallback
+
+
+def safe_text(text: str) -> str:
+    return "".join(ch for ch in str(text) if ch.isprintable())
 
 
 def draw_coin_frame(coin_filename, player_name, choice, bet, result_text=None, is_win=False, is_edge=False, scale_x=1.0):
@@ -47,9 +66,7 @@ def draw_coin_frame(coin_filename, player_name, choice, bet, result_text=None, i
         coin = Image.new("RGBA", (W, H), (0, 0, 0, 0))
 
     if scale_x < 1.0:
-        new_w = int(coin.width * scale_x)
-        if new_w < 1:
-            new_w = 1
+        new_w = max(1, int(coin.width * scale_x))
         coin = coin.resize((new_w, coin.height), Image.Resampling.BILINEAR)
 
     im = Image.new("RGB", (W, H), "#1c1c24")
@@ -61,8 +78,9 @@ def draw_coin_frame(coin_filename, player_name, choice, bet, result_text=None, i
     if coin.size[0] > 0:
         im.paste(coin, (paste_x, 0), coin)
 
-    d.text((W // 2, 40), player_name, font=font(24, True), fill="#c8b8f3", anchor="mm")
-    d.text((W // 2, 475), f"Ставка: {bet:,} | Выбор: {choice}", font=font(18), fill="#a69abb", anchor="mm")
+    clean_name = safe_text(player_name)
+    d.text((W // 2, 40), clean_name, font=get_font(24, bold=True), fill="#c8b8f3", anchor="mm")
+    d.text((W // 2, 475), f"Ставка: {bet:,} | Выбор: {choice}", font=get_font(18, bold=False), fill="#a69abb", anchor="mm")
 
     if result_text:
         if is_edge:
@@ -71,7 +89,7 @@ def draw_coin_frame(coin_filename, player_name, choice, bet, result_text=None, i
             color = "#4ade80" if is_win else "#f87171"
 
         d.rounded_rectangle((W // 2 - 160, 415, W // 2 + 160, 455), radius=15, fill="#171724", outline=color, width=2)
-        d.text((W // 2, 435), result_text, font=font(20, True), fill=color, anchor="mm")
+        d.text((W // 2, 435), safe_text(result_text), font=get_font(20, bold=True), fill=color, anchor="mm")
 
     return im
 
@@ -106,6 +124,7 @@ async def advance_casino_quest(db, user_id: int):
 class Coinflip(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        print(f"[coinflip] COIN_DIR = {COIN_DIR} (exists={COIN_DIR.exists()})")
 
     @app_commands.command(name="coinflip", description="Подбросить монетку и испытать удачу")
     @app_commands.describe(bet="Сколько монет поставить?")
