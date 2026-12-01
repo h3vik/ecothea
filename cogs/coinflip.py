@@ -22,10 +22,12 @@ COIN_DIR = BASE / "assets"
 
 
 def font(size, bold=False):
+    font_name = "arialbd.ttf" if bold else "arial.ttf"
     candidates = [
+        str(COIN_DIR / font_name),
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
-        "arialbd.ttf" if bold else "arial.ttf",
+        font_name,
         "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
     ]
     for p in candidates:
