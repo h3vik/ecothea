@@ -321,24 +321,45 @@ class TicTacToeView(discord.ui.View):
         for child in self.children:
             child.disabled = True
 
+        today = datetime.now().strftime("%Y-%m-%d")
+
         async with aiosqlite.connect(DB_PATH) as db:
-            async with db.execute("SELECT balance FROM users WHERE user_id = ?", (self.player.id,)) as cursor:
-                balance = (await cursor.fetchone())[0]
+            async with db.execute(
+                "SELECT balance, ttt_wins_today, last_ttt_date FROM users WHERE user_id = ?",
+                (self.player.id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+                balance, ttt_wins, last_date = row if row else (0, 0, "")
+
+            if last_date != today:
+                ttt_wins = 0
 
             if result == "win":
                 new_balance = balance + self.bet * 2
+                new_ttt_wins = ttt_wins + 1
                 text = f"Вы победили! +{self.bet:,}"
                 color = discord.Color.green()
+                await db.execute(
+                    "UPDATE users SET balance = ?, ttt_wins_today = ?, last_ttt_date = ? WHERE user_id = ?",
+                    (new_balance, new_ttt_wins, today, self.player.id)
+                )
             elif result == "draw":
                 new_balance = balance + self.bet
                 text = "Ничья. Ставка возвращена."
                 color = discord.Color.light_grey()
+                await db.execute(
+                    "UPDATE users SET balance = ?, ttt_wins_today = ?, last_ttt_date = ? WHERE user_id = ?",
+                    (new_balance, ttt_wins, today, self.player.id)
+                )
             else:
                 new_balance = balance
                 text = "Вы проиграли."
                 color = discord.Color.red()
+                await db.execute(
+                    "UPDATE users SET balance = ?, ttt_wins_today = ?, last_ttt_date = ? WHERE user_id = ?",
+                    (new_balance, ttt_wins, today, self.player.id)
+                )
 
-            await db.execute("UPDATE users SET balance = ? WHERE user_id = ?", (new_balance, self.player.id))
             await db.commit()
 
         file = await render_ttt_image(self.player, self.bot.user, self.board, None, text, line)
@@ -398,7 +419,7 @@ class Games(commands.Cog):
                 await db.execute("UPDATE users SET ttt_wins_today = 0, last_ttt_date = ? WHERE user_id = ?", (today, interaction.user.id))
                 await db.commit()
 
-            if ttt_wins >= actual_limit:
+            if actual_limit <= 0 or ttt_wins >= actual_limit:
                 await interaction.followup.send(f"❌ Вы достигли дневного лимита побед в Крестиках-Ноликах ({actual_limit}). Возвращайтесь завтра!", ephemeral=True)
                 return
 
