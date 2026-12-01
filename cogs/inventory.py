@@ -5,18 +5,43 @@ import aiosqlite
 import time
 from core.config import DB_PATH
 
-# Функция для автодополнения (подсказок при вводе)
+
 async def inventory_autocomplete(interaction: discord.Interaction, current: str):
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute("""
-            SELECT DISTINCT s.name 
+            SELECT DISTINCT s.name
             FROM inventory i
             JOIN shop_items s ON i.item_id = s.id
             WHERE i.user_id = ? AND s.name LIKE ?
         """, (interaction.user.id, f"%{current}%")) as cursor:
             items = await cursor.fetchall()
-    
+
     return [app_commands.Choice(name=item[0], value=item[0]) for item in items[:25]]
+
+
+async def _has_role_id_column(db) -> bool:
+    async with db.execute("PRAGMA table_info(shop_items)") as cursor:
+        cols = await cursor.fetchall()
+    return any(col[1] == "role_id" for col in cols)
+
+
+def _find_role_for_item(guild: discord.Guild | None, item_name: str, role_id: int | None) -> discord.Role | None:
+    if not guild:
+        return None
+
+    if role_id:
+        role = guild.get_role(int(role_id))
+        if role:
+            return role
+
+    clean_name = item_name.strip().lower()
+    # Точное совпадение по имени (например, "Зимние цвета")
+    for role in guild.roles:
+        if role.name.strip().lower() == clean_name:
+            return role
+
+    return None
+
 
 class Inventory(commands.Cog):
     def __init__(self, bot):
@@ -26,7 +51,7 @@ class Inventory(commands.Cog):
     async def inventory(self, interaction: discord.Interaction):
         async with aiosqlite.connect(DB_PATH) as db:
             async with db.execute("""
-                SELECT s.id, s.name, s.message, s.is_key 
+                SELECT s.id, s.name, s.message, s.is_key
                 FROM inventory i
                 JOIN shop_items s ON i.item_id = s.id
                 WHERE i.user_id = ?
@@ -38,7 +63,7 @@ class Inventory(commands.Cog):
             return
 
         embed = discord.Embed(title="🎒 Ваш инвентарь", color=discord.Color.blue())
-        
+
         item_counts = {}
         for item_id, name, message, is_key in items:
             if name in item_counts:
@@ -48,11 +73,11 @@ class Inventory(commands.Cog):
 
         for name, data in item_counts.items():
             desc = data["message"] or "Без описания"
-            
+
             if data["is_key"] or "Кейс:" in name:
                 desc += "\n*🔒 Этот предмет нельзя использовать здесь. Он нужен для открытия кейсов в `/cases`.*"
             else:
-                desc += f"\n*Используйте `/use` для активации.*"
+                desc += "\n*Используйте `/use` для активации.*"
 
             embed.add_field(
                 name=f"{name} (x{data['count']})",
@@ -67,68 +92,107 @@ class Inventory(commands.Cog):
     @app_commands.autocomplete(item_name=inventory_autocomplete)
     async def use(self, interaction: discord.Interaction, item_name: str):
         async with aiosqlite.connect(DB_PATH) as db:
-            # 1. Достаем флаг невидимости
+            has_role_col = await _has_role_id_column(db)
+
             async with db.execute("SELECT is_invisible FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
                 u_row = await cursor.fetchone()
                 is_inv = u_row[0] if u_row else 0
 
-            # 2. Ищем предмет в инвентаре
-            async with db.execute("""
-                SELECT i.id, s.add_balance, s.message, s.is_key 
-                FROM inventory i
-                JOIN shop_items s ON i.item_id = s.id
-                WHERE i.user_id = ? AND s.name = ?
-            """, (interaction.user.id, item_name)) as cursor:
+            if has_role_col:
+                query = """
+                    SELECT i.id, s.add_balance, s.message, s.is_key, s.role_id
+                    FROM inventory i
+                    JOIN shop_items s ON i.item_id = s.id
+                    WHERE i.user_id = ? AND s.name = ?
+                """
+            else:
+                query = """
+                    SELECT i.id, s.add_balance, s.message, s.is_key, NULL
+                    FROM inventory i
+                    JOIN shop_items s ON i.item_id = s.id
+                    WHERE i.user_id = ? AND s.name = ?
+                """
+
+            async with db.execute(query, (interaction.user.id, item_name)) as cursor:
                 inv_item = await cursor.fetchone()
 
             if not inv_item:
                 await interaction.response.send_message("❌ У вас нет такого предмета!", ephemeral=True)
                 return
 
-            inv_id, add_balance, message, is_key = inv_item
+            inv_id, add_balance, message, is_key, role_id = inv_item
 
-            # Защита от ключей и кейсов
             if is_key:
                 await interaction.response.send_message("❌ Это ключ! Его нельзя использовать здесь. Открывайте кейсы через меню `/cases`.", ephemeral=True)
                 return
-            
+
             if "Кейс:" in item_name:
                 await interaction.response.send_message("❌ Это кейс! Его нельзя использовать здесь. Открывайте кейсы через меню `/cases`.", ephemeral=True)
                 return
 
-            # --- ЛОГИКА ЭЛИКСИРА (УМНАЯ ПРОВЕРКА) ---
+            # --- ЛОГИКА ЭЛИКСИРА ---
             if "эликсир" in item_name.lower():
-                boost_dur = 3600 # 1 час
+                boost_dur = 3600
                 new_boost_until = time.time() + boost_dur
-                
-                # Ставим бафф (берем максимальное значение, если бафф уже есть)
-                await db.execute("UPDATE users SET donate_boost_until = MAX(donate_boost_until, ?) WHERE user_id = ?", (new_boost_until, interaction.user.id))
-                
-                # Удаляем предмет
+
+                await db.execute(
+                    "UPDATE users SET donate_boost_until = MAX(donate_boost_until, ?) WHERE user_id = ?",
+                    (new_boost_until, interaction.user.id)
+                )
                 await db.execute("DELETE FROM inventory WHERE id = ?", (inv_id,))
                 await db.commit()
 
                 embed = discord.Embed(
                     title="🧪 Эликсир выпит!",
-                    description=f"Вы чувствуете невероятный прилив сил.\n"
-                                f"Ваш заработок увеличен **(x2.0)** на **1 час**!",
+                    description=(
+                        "Вы чувствуете невероятный прилив сил.\n"
+                        "Ваш заработок увеличен **(x2.0)** на **1 час**!"
+                    ),
                     color=discord.Color.purple()
                 )
-                # Отправляем эфемерно, если невидимка
                 await interaction.response.send_message(embed=embed, ephemeral=(is_inv == 1))
                 return
-            # ------------------------------
 
-            # 3. Активация обычного предмета (деньги / текст)
+            # --- ВЫДАЧА РОЛИ (ЕСЛИ ПРИВЯЗАНА ИЛИ СОВПАДАЕТ ПО НАЗВАНИЮ) ---
+            role_note = ""
+            target_role = _find_role_for_item(interaction.guild, item_name, role_id)
+            member = interaction.user if isinstance(interaction.user, discord.Member) else None
+
+            if target_role and member:
+                if target_role in member.roles:
+                    role_note = f"\n\n🎭 Роль **{target_role.name}** уже есть у вас."
+                else:
+                    try:
+                        await member.add_roles(target_role, reason=f"Активация предмета {item_name}")
+                        role_note = f"\n\n🎭 Вам выдана роль **{target_role.name}**!"
+                    except discord.Forbidden:
+                        await interaction.response.send_message(
+                            f"❌ Не удалось выдать роль **{target_role.name}**: проверьте права бота и позицию роли в настройках сервера. Предмет не списан.",
+                            ephemeral=True
+                        )
+                        return
+                    except discord.HTTPException as e:
+                        await interaction.response.send_message(
+                            f"❌ Ошибка Discord при выдаче роли **{target_role.name}**: `{e}`. Предмет не списан.",
+                            ephemeral=True
+                        )
+                        return
+            elif role_id or item_name.strip().lower() == "зимние цвета":
+                await interaction.response.send_message(
+                    f"❌ Роль для предмета **{item_name}** не найдена на сервере или команда вызвана вне сервера. Предмет не списан.",
+                    ephemeral=True
+                )
+                return
+
+            # --- АКТИВАЦИЯ ОБЫЧНОГО ПРЕДМЕТА ---
             if add_balance:
                 async with db.execute("SELECT balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
                     row = await cursor.fetchone()
                     curr_bal = row[0] if row else 0
-                
+
                 new_bal = curr_bal + add_balance
                 await db.execute("UPDATE users SET balance = ? WHERE user_id = ?", (new_bal, interaction.user.id))
 
-            # Удаляем из инвентаря
             await db.execute("DELETE FROM inventory WHERE id = ?", (inv_id,))
             await db.commit()
 
@@ -138,13 +202,16 @@ class Inventory(commands.Cog):
             text += f"\n\n{message}"
         if add_balance:
             text += f"\n\nВаш баланс изменен на **{add_balance:+,}**."
-        
+        if role_note:
+            text += role_note
+
         embed.description = text
 
-        is_text_item = (not add_balance) and bool(message and message.strip())
+        is_text_item = (not add_balance) and (not role_note) and bool(message and message.strip())
         is_ephemeral = False if is_text_item else (is_inv == 1)
 
         await interaction.response.send_message(embed=embed, ephemeral=is_ephemeral)
+
 
 async def setup(bot):
     await bot.add_cog(Inventory(bot))
