@@ -13,6 +13,17 @@ SHOP_BANNER_URL = "https://cdn.discordapp.com/attachments/1570000999060607036/15
 CATEGORY_ECONOMY_ID = 1415779353345658971  # Роль-разделитель "Экономика" (для всех ролей)
 CATEGORY_SPECIAL_ID = 1509622863756394696  # Роль-разделитель "Особые" (только для Нищего)
 
+
+async def _ensure_shop_owner(interaction: discord.Interaction, owner_id: int | None) -> bool:
+    if owner_id is not None and interaction.user.id != owner_id:
+        await interaction.response.send_message(
+            "❌ Это меню магазина открыл другой игрок! Вызовите `/shop`, чтобы открыть своё.",
+            ephemeral=True
+        )
+        return False
+    return True
+
+
 # =====================================================
 # МОДАЛКИ ДЛЯ СОЗДАНИЯ И РЕДАКТИРОВАНИЯ ПРЕДМЕТОВ
 # =====================================================
@@ -45,14 +56,15 @@ class AddRoleModal(discord.ui.Modal, title="Добавить роль в маг�
                         "INSERT INTO role_multipliers (role_id, multiplier) VALUES (?, ?) ON CONFLICT(role_id) DO UPDATE SET multiplier = ?",
                         (role_id, multiplier, multiplier)
                     )
-                
+
                 async with db.execute("SELECT id FROM shop_items WHERE name = ?", (self.item_name.value,)) as cursor:
                     new_id = (await cursor.fetchone())[0]
-                
+
                 await db.commit()
                 await interaction.response.send_message(f"✅ Роль **{self.item_name.value}** добавлена! (ID: {new_id})", ephemeral=True)
             except aiosqlite.IntegrityError:
                 await interaction.response.send_message("❌ Предмет с таким названием уже существует!", ephemeral=True)
+
 
 class AddProtectedRoleModal(discord.ui.Modal, title="Добавить ЗАЩИЩЕННУЮ роль"):
     item_name = discord.ui.TextInput(label="Название", placeholder="Например: Личный сейф", max_length=50)
@@ -76,14 +88,15 @@ class AddProtectedRoleModal(discord.ui.Modal, title="Добавить ЗАЩИЩ
                     "INSERT INTO shop_items (name, price, role_id, message, is_protected) VALUES (?, ?, ?, ?, 1)",
                     (self.item_name.value, price, role_id, message)
                 )
-                
+
                 async with db.execute("SELECT id FROM shop_items WHERE name = ?", (self.item_name.value,)) as cursor:
                     new_id = (await cursor.fetchone())[0]
-                
+
                 await db.commit()
                 await interaction.response.send_message(f"✅ Защищенная роль **{self.item_name.value}** добавлена! (ID: {new_id})", ephemeral=True)
             except aiosqlite.IntegrityError:
                 await interaction.response.send_message("❌ Предмет с таким названием уже существует!", ephemeral=True)
+
 
 class AddMoneyModal(discord.ui.Modal, title="Добавить предмет с деньгами"):
     item_name = discord.ui.TextInput(label="Название", placeholder="Например: Мешок монет", max_length=50)
@@ -107,14 +120,15 @@ class AddMoneyModal(discord.ui.Modal, title="Добавить предмет с 
                     "INSERT INTO shop_items (name, price, add_balance, message) VALUES (?, ?, ?, ?)",
                     (self.item_name.value, price, add_balance, message)
                 )
-                
+
                 async with db.execute("SELECT id FROM shop_items WHERE name = ?", (self.item_name.value,)) as cursor:
                     new_id = (await cursor.fetchone())[0]
-                
+
                 await db.commit()
                 await interaction.response.send_message(f"✅ Предмет **{self.item_name.value}** добавлен! (ID: {new_id})", ephemeral=True)
             except aiosqlite.IntegrityError:
                 await interaction.response.send_message("❌ Предмет с таким названием уже существует!", ephemeral=True)
+
 
 class AddTextModal(discord.ui.Modal, title="Добавить текстовый предмет"):
     item_name = discord.ui.TextInput(label="Название", placeholder="Например: 🧪 Эликсир удачи", max_length=50)
@@ -129,8 +143,6 @@ class AddTextModal(discord.ui.Modal, title="Добавить текстовый 
             await interaction.response.send_message("❌ Цена должна быть числом!", ephemeral=True)
             return
 
-        # В магазине отображается item_description. 
-        # Если его нет, используем текст активации (чтобы не было пусто).
         final_message = self.item_description.value.strip() or self.item_message.value.strip()
 
         async with aiosqlite.connect(DB_PATH) as db:
@@ -139,14 +151,15 @@ class AddTextModal(discord.ui.Modal, title="Добавить текстовый 
                     "INSERT INTO shop_items (name, price, message) VALUES (?, ?, ?)",
                     (self.item_name.value, price, final_message)
                 )
-                
+
                 async with db.execute("SELECT id FROM shop_items WHERE name = ?", (self.item_name.value,)) as cursor:
                     new_id = (await cursor.fetchone())[0]
-                
+
                 await db.commit()
                 await interaction.response.send_message(f"✅ Предмет **{self.item_name.value}** добавлен! (ID: {new_id})", ephemeral=True)
             except aiosqlite.IntegrityError:
                 await interaction.response.send_message("❌ Предмет с таким названием уже существует!", ephemeral=True)
+
 
 class AddLimitItemModal(discord.ui.Modal, title="Добавить лимитированный товар"):
     item_name = discord.ui.TextInput(label="Название", placeholder="Например: Легендарный сундук", max_length=50)
@@ -194,20 +207,21 @@ class AddLimitItemModal(discord.ui.Modal, title="Добавить лимитир
                     "INSERT INTO shop_items (name, price, stock, expires_at, role_id) VALUES (?, ?, ?, ?, ?)",
                     (self.item_name.value, price, stock, expires_at, role_id)
                 )
-                
+
                 async with db.execute("SELECT id FROM shop_items WHERE name = ?", (self.item_name.value,)) as cursor:
                     new_id = (await cursor.fetchone())[0]
-                
+
                 await db.commit()
-                
+
                 msg = f"✅ Товар **{self.item_name.value}** добавлен! (ID: {new_id})"
                 if expires_at:
                     dt_str = datetime.fromtimestamp(expires_at).strftime("%d.%m.%Y %H:%M")
                     msg += f"\n⏳ Исчезнет: **{dt_str}**"
-                    
+
                 await interaction.response.send_message(msg, ephemeral=True)
             except aiosqlite.IntegrityError:
                 await interaction.response.send_message("❌ Предмет с таким названием уже существует!", ephemeral=True)
+
 
 class EditItemModal(discord.ui.Modal, title="Редактировать предмет по ID"):
     item_id = discord.ui.TextInput(label="ID предмета", placeholder="Введите ID из списка", max_length=10)
@@ -231,7 +245,7 @@ class EditItemModal(discord.ui.Modal, title="Редактировать пред
 
             updates = []
             params = []
-            
+
             if self.item_name.value:
                 updates.append("name = ?")
                 params.append(self.item_name.value)
@@ -257,6 +271,7 @@ class EditItemModal(discord.ui.Modal, title="Редактировать пред
             else:
                 await interaction.response.send_message("❌ Ты ничего не изменил.", ephemeral=True)
 
+
 class DeleteItemModal(discord.ui.Modal, title="Удалить предмет"):
     item_id = discord.ui.TextInput(label="ID предмета", placeholder="Введите ID из списка", max_length=10)
 
@@ -273,7 +288,7 @@ class DeleteItemModal(discord.ui.Modal, title="Удалить предмет"):
                 if not row:
                     await interaction.response.send_message("❌ Предмет с таким ID не найден!", ephemeral=True)
                     return
-                
+
                 item_name = row[0]
 
             await db.execute("DELETE FROM shop_items WHERE id = ?", (i_id,))
@@ -282,28 +297,43 @@ class DeleteItemModal(discord.ui.Modal, title="Удалить предмет"):
 
         await interaction.response.send_message(f"✅ Предмет **{item_name}** (ID: {i_id}) успешно удален из магазина и инвентарей!", ephemeral=True)
 
+
 # =====================================================
 # КНОПКА ПОКУПКИ
 # =====================================================
 class ItemBuyButton(discord.ui.Button):
-    def __init__(self, item_data, symbol, stock, expires_at):
+    def __init__(self, item_data, symbol, stock, expires_at, user_balance=0, owner_id=None):
         item_id, name, price, role_id, add_balance, message, _, _ = item_data
+
+        is_expired = bool(expires_at and time.time() > expires_at)
+        is_out_of_stock = bool(stock is not None and stock <= 0)
+        can_afford = (user_balance or 0) >= (price or 0)
+        is_disabled = is_expired or is_out_of_stock or (not can_afford)
+
+        style = discord.ButtonStyle.secondary if is_disabled else discord.ButtonStyle.success
+
         super().__init__(
-            style=discord.ButtonStyle.success,
+            style=style,
             label=f"{price:,}",
             emoji=symbol,
-            custom_id=f"shop_buy_{item_id}"
+            disabled=is_disabled,
+            custom_id=f"shop_buy_{item_id}_{owner_id or 'any'}"
         )
         self.item_data = (item_id, name, price, role_id, add_balance, message)
         self.symbol = symbol
         self.stock = stock
         self.expires_at = expires_at
+        self.owner_id = owner_id
 
     async def callback(self, interaction: discord.Interaction):
+        owner_id = getattr(self.view, "owner_id", self.owner_id)
+        if not await _ensure_shop_owner(interaction, owner_id):
+            return
+
         if self.expires_at and time.time() > self.expires_at:
             await interaction.response.send_message("❌ Время действия этого товара истекло!", ephemeral=True)
             return
-            
+
         if self.stock is not None and self.stock <= 0:
             await interaction.response.send_message("❌ Этот товар уже распродан!", ephemeral=True)
             return
@@ -367,17 +397,21 @@ class ItemBuyButton(discord.ui.Button):
                 new_balance = balance - price + (add_balance or 0)
 
             await db.execute("UPDATE users SET balance = ? WHERE user_id = ?", (new_balance, interaction.user.id))
-            
+
             if self.stock is not None:
                 await db.execute("UPDATE shop_items SET stock = stock - 1 WHERE id = ?", (item_id,))
-            
+
             if not role_id:
                 await db.execute("INSERT INTO inventory (user_id, item_id) VALUES (?, ?)", (interaction.user.id, item_id))
-                
+
             await db.commit()
 
+        if hasattr(self.view, "user_balance"):
+            self.view.user_balance = new_balance
+            self.view.build_ui()
+
         embed = discord.Embed(title="✅ Успешная покупка!", description=f"Вы приобрели **{name}** за **{price:,}** {self.symbol}.", color=discord.Color.green())
-        
+
         if "Нищий" in name:
             embed.add_field(name="⚠️ Внимание!", value="Вы стали **Нищим**! Теперь вы можете фармить `/work` каждую минуту и вас нельзя ограбить, но ваш долг составляет 1 000 000 монет.", inline=False)
 
@@ -388,26 +422,30 @@ class ItemBuyButton(discord.ui.Button):
         if not role:
             embed.add_field(name="Инвентарь", value="Предмет добавлен в инвентарь. Используйте `/use`.", inline=False)
         embed.add_field(name="Баланс", value=f"**{new_balance:,}** {self.symbol}", inline=False)
-        
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        await interaction.response.edit_message(view=self.view)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
 
 # =====================================================
 # ИНТЕРФЕЙС МАГАЗИНА
 # =====================================================
 class StoreView(discord.ui.LayoutView):
-    def __init__(self, items, symbol, page=0, per_page=5):
+    def __init__(self, items, symbol, user_balance=0, owner_id=None, page=0, per_page=5):
         super().__init__(timeout=180)
         self.items = items
         self.symbol = symbol
+        self.user_balance = user_balance
+        self.owner_id = owner_id
         self.page = page
         self.per_page = per_page
         self.max_pages = max(1, (len(items) + per_page - 1) // per_page)
-        
+
         self.build_ui()
 
     def build_ui(self):
         self.clear_items()
-        
+
         components = []
         if SHOP_BANNER_URL:
             components.append(discord.ui.MediaGallery(discord.MediaGalleryItem(media=SHOP_BANNER_URL)))
@@ -424,7 +462,7 @@ class StoreView(discord.ui.LayoutView):
             item_id, name, price, role_id, add_balance, message, stock, expires_at = item
 
             lines = [f"**{name}**", f"Цена: **{price:,}** {self.symbol}"]
-            
+
             if stock is not None:
                 lines.append(f"📦 Осталось: **{stock}** шт.")
             if expires_at:
@@ -432,18 +470,18 @@ class StoreView(discord.ui.LayoutView):
                 if remaining > 0:
                     lines.append(f"⏳ Время: **{remaining // 3600}ч {(remaining % 3600) // 60}м**")
                 else:
-                    lines.append(f"⏳ **Время вышло**")
-            
+                    lines.append("⏳ **Время вышло**")
+
             if message:
                 lines.append(message)
-            
+
             effects = []
-        
+
             if add_balance and add_balance > 0:
                 effects.append(f"💰 Начисляет **{add_balance:,}** {self.symbol}.")
             elif add_balance and add_balance < 0:
                 effects.append(f"💸 Забирает **{abs(add_balance):,}** {self.symbol}.")
-            
+
             if effects:
                 lines.extend(effects)
 
@@ -451,7 +489,14 @@ class StoreView(discord.ui.LayoutView):
 
             section = discord.ui.Section(
                 discord.ui.TextDisplay(card_text),
-                accessory=ItemBuyButton(item, self.symbol, stock, expires_at)
+                accessory=ItemBuyButton(
+                    item,
+                    self.symbol,
+                    stock,
+                    expires_at,
+                    user_balance=self.user_balance,
+                    owner_id=self.owner_id
+                )
             )
             components.append(section)
 
@@ -463,7 +508,7 @@ class StoreView(discord.ui.LayoutView):
 
         if self.max_pages > 1:
             nav_row = discord.ui.ActionRow()
-            
+
             prev_btn = discord.ui.Button(style=discord.ButtonStyle.secondary, label="◀ Назад", disabled=(self.page == 0))
             prev_btn.callback = self.prev_page
             nav_row.add_item(prev_btn)
@@ -475,14 +520,19 @@ class StoreView(discord.ui.LayoutView):
             self.add_item(nav_row)
 
     async def prev_page(self, interaction: discord.Interaction):
+        if not await _ensure_shop_owner(interaction, self.owner_id):
+            return
         self.page -= 1
         self.build_ui()
         await interaction.response.edit_message(view=self)
 
     async def next_page(self, interaction: discord.Interaction):
+        if not await _ensure_shop_owner(interaction, self.owner_id):
+            return
         self.page += 1
         self.build_ui()
         await interaction.response.edit_message(view=self)
+
 
 # =====================================================
 # АДМИН-ПАНЕЛЬ
@@ -533,9 +583,11 @@ class AdminView(discord.ui.View):
 
         for item_id, name, price, is_key, is_protected in items:
             marks = ""
-            if is_key: marks += "🔑 "
-            if is_protected: marks += "🛡️ "
-            
+            if is_key:
+                marks += "🔑 "
+            if is_protected:
+                marks += "🛡️ "
+
             embed.add_field(
                 name=f"ID: {item_id}",
                 value=f"{marks}**{name}** (Цена: {price:,})",
@@ -574,7 +626,11 @@ class Shop(commands.Cog):
             async with db.execute("SELECT currency_symbol FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 symbol = row[0] if row else "🪙"
-            
+
+            async with db.execute("SELECT balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
+                u_row = await cursor.fetchone()
+                user_balance = u_row[0] if u_row else 0
+
             async with db.execute("SELECT id, name, price, role_id, add_balance, message, stock, expires_at FROM shop_items WHERE price > 0 ORDER BY price ASC") as cursor:
                 items = await cursor.fetchall()
 
@@ -582,7 +638,7 @@ class Shop(commands.Cog):
             await interaction.response.send_message("🛒 Магазин пуст.", ephemeral=True)
             return
 
-        view = StoreView(items, symbol)
+        view = StoreView(items, symbol, user_balance=user_balance, owner_id=interaction.user.id)
         await interaction.response.send_message(view=view)
 
     @app_commands.command(name="shop_admin", description="Управление магазином")
@@ -594,6 +650,7 @@ class Shop(commands.Cog):
             color=discord.Color.dark_gray()
         )
         await interaction.response.send_message(embed=embed, view=AdminView(), ephemeral=True)
+
 
 async def setup(bot):
     await bot.add_cog(Shop(bot))
