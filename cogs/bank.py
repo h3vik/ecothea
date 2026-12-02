@@ -8,10 +8,13 @@ from core.config import DB_PATH
 
 async def _ensure_bank_owner(interaction: discord.Interaction, owner_id: int | None) -> bool:
     if owner_id is not None and interaction.user.id != owner_id:
-        await interaction.response.send_message(
-            "❌ Это меню банка открыл другой игрок! Вызовите `/bank`, чтобы открыть своё.",
-            ephemeral=True
-        )
+        try:
+            await interaction.response.send_message(
+                "❌ Это меню банка открыл другой игрок! Вызовите `/bank`, чтобы открыть своё.",
+                ephemeral=True
+            )
+        except discord.NotFound:
+            pass
         return False
     return True
 
@@ -44,6 +47,11 @@ class BankModal(discord.ui.Modal):
         self.add_item(self.amount_input)
 
     async def on_submit(self, interaction: discord.Interaction):
+        try:
+            await interaction.response.defer(ephemeral=True)
+        except discord.NotFound:
+            return
+
         if self.amount_input.value.lower() in ("all", "все", "всё"):
             amount = self.max_amount
         else:
@@ -52,17 +60,23 @@ class BankModal(discord.ui.Modal):
                 if amount <= 0:
                     raise ValueError
             except ValueError:
-                await interaction.response.send_message(
-                    "❌ Сумма должна быть положительным числом или словом 'all'!",
-                    ephemeral=True
-                )
+                try:
+                    await interaction.followup.send(
+                        "❌ Сумма должна быть положительным числом или словом 'all'!",
+                        ephemeral=True
+                    )
+                except discord.NotFound:
+                    pass
                 return
 
-        if amount > self.max_amount:
-            await interaction.response.send_message(
-                "❌ У вас недостаточно средств для этой операции!",
-                ephemeral=True
-            )
+        if amount <= 0 or amount > self.max_amount:
+            try:
+                await interaction.followup.send(
+                    "❌ У вас недостаточно средств для этой операции!",
+                    ephemeral=True
+                )
+            except discord.NotFound:
+                pass
             return
 
         is_quest_done = False
@@ -71,10 +85,21 @@ class BankModal(discord.ui.Modal):
             await db.execute("BEGIN IMMEDIATE")
             try:
                 if self.action == "deposit":
-                    await db.execute(
-                        "UPDATE users SET balance = balance - ?, bank_balance = COALESCE(bank_balance, 0) + ? WHERE user_id = ?",
-                        (amount, amount, self.user_id)
+                    cursor = await db.execute(
+                        "UPDATE users SET balance = balance - ?, bank_balance = COALESCE(bank_balance, 0) + ? WHERE user_id = ? AND balance >= ?",
+                        (amount, amount, self.user_id, amount)
                     )
+                    if cursor.rowcount == 0:
+                        await db.rollback()
+                        try:
+                            await interaction.followup.send(
+                                "❌ Недостаточно наличных средств для пополнения банка!",
+                                ephemeral=True
+                            )
+                        except discord.NotFound:
+                            pass
+                        return
+
                     msg = f"✅ Вы положили **{amount:,}** {self.symbol} в банк."
 
                     # ОБНОВЛЯЕМ КВЕСТ "БОГАЧ"
@@ -82,8 +107,8 @@ class BankModal(discord.ui.Modal):
                     async with db.execute(
                         "SELECT id, progress, target, is_completed FROM user_quests WHERE user_id = ? AND quest_type = 'bank' AND last_reset = ?",
                         (self.user_id, today)
-                    ) as cursor:
-                        quest = await cursor.fetchone()
+                    ) as q_cursor:
+                        quest = await q_cursor.fetchone()
 
                     if quest and not quest[3]:
                         new_progress = quest[1] + amount
@@ -101,10 +126,21 @@ class BankModal(discord.ui.Modal):
                         else:
                             await db.execute("UPDATE user_quests SET progress = ? WHERE id = ?", (new_progress, quest[0]))
                 else:
-                    await db.execute(
-                        "UPDATE users SET balance = balance + ?, bank_balance = COALESCE(bank_balance, 0) - ? WHERE user_id = ?",
-                        (amount, amount, self.user_id)
+                    cursor = await db.execute(
+                        "UPDATE users SET balance = balance + ?, bank_balance = COALESCE(bank_balance, 0) - ? WHERE user_id = ? AND COALESCE(bank_balance, 0) >= ?",
+                        (amount, amount, self.user_id, amount)
                     )
+                    if cursor.rowcount == 0:
+                        await db.rollback()
+                        try:
+                            await interaction.followup.send(
+                                "❌ Недостаточно средств на банковском счёте для снятия!",
+                                ephemeral=True
+                            )
+                        except discord.NotFound:
+                            pass
+                        return
+
                     msg = f"✅ Вы сняли **{amount:,}** {self.symbol} из банка."
 
                 await db.commit()
@@ -112,7 +148,10 @@ class BankModal(discord.ui.Modal):
                 await db.rollback()
                 raise
 
-        await interaction.response.send_message(msg, ephemeral=True)
+        try:
+            await interaction.followup.send(msg, ephemeral=True)
+        except discord.NotFound:
+            pass
 
         if is_quest_done:
             quest_embed = discord.Embed(
@@ -120,7 +159,10 @@ class BankModal(discord.ui.Modal):
                 description="Вы выполнили квест **«Богач»**!\nЗайдите в `/quests`, чтобы забрать награду.",
                 color=discord.Color.gold()
             )
-            await interaction.followup.send(embed=quest_embed, ephemeral=True)
+            try:
+                await interaction.followup.send(embed=quest_embed, ephemeral=True)
+            except discord.NotFound:
+                pass
 
 
 class BankView(discord.ui.View):
@@ -136,17 +178,23 @@ class BankView(discord.ui.View):
     async def deposit(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await _ensure_bank_owner(interaction, self.owner_id):
             return
-        await interaction.response.send_modal(
-            BankModal("deposit", self.balance, self.bank_balance, self.symbol, self.user_id)
-        )
+        try:
+            await interaction.response.send_modal(
+                BankModal("deposit", self.balance, self.bank_balance, self.symbol, self.user_id)
+            )
+        except discord.NotFound:
+            pass
 
     @discord.ui.button(label="Снять из банка", style=discord.ButtonStyle.danger, emoji="📤", row=0)
     async def withdraw(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await _ensure_bank_owner(interaction, self.owner_id):
             return
-        await interaction.response.send_modal(
-            BankModal("withdraw", self.balance, self.bank_balance, self.symbol, self.user_id)
-        )
+        try:
+            await interaction.response.send_modal(
+                BankModal("withdraw", self.balance, self.bank_balance, self.symbol, self.user_id)
+            )
+        except discord.NotFound:
+            pass
 
 
 class Bank(commands.Cog):
