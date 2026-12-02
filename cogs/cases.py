@@ -16,6 +16,16 @@ SHOP_COLOR = discord.Color.red()
 SHOP_BANNER_URL = "https://cdn.discordapp.com/attachments/1565998014907027567/1566000289545453668/67.png"
 
 
+async def _ensure_case_owner(interaction: discord.Interaction, owner_id: int | None) -> bool:
+    if owner_id is not None and interaction.user.id != owner_id:
+        await interaction.response.send_message(
+            "❌ Это меню кейсов открыл другой игрок! Вызовите `/cases`, чтобы открыть своё.",
+            ephemeral=True
+        )
+        return False
+    return True
+
+
 async def _safe_edit_message(msg: discord.Message | None, *, content: str | None = None, embed: discord.Embed | None = None) -> bool:
     """Безопасно редактирует сообщение анимации, не роняя сценарий при лагах Discord/хоста."""
     if msg is None:
@@ -67,7 +77,7 @@ async def _roll_single_case(db, guild: discord.Guild | None, member: discord.Mem
             (jp_amount, member.id)
         )
         line = f"👑 **ДЖЕКПОТ:** **{jp_amount:,}** {symbol}"
-        if jp_role_id and guild:
+        if jp_role_id and guild and isinstance(member, discord.Member):
             role = guild.get_role(jp_role_id)
             if role:
                 try:
@@ -98,7 +108,7 @@ async def _roll_single_case(db, guild: discord.Guild | None, member: discord.Mem
 
     if item_type == "role" and chosen_item[3]:
         role = guild.get_role(chosen_item[3]) if guild else None
-        if role:
+        if role and isinstance(member, discord.Member):
             try:
                 await member.add_roles(role)
                 return f"🎭 Роль {role.mention}", False, item_type
@@ -155,16 +165,21 @@ async def _update_case_quest(db, user_id: int, count: int) -> bool:
 
 # --- КНОПКА ОТКРЫТИЯ КЕЙСА ---
 class CaseOpenButton(discord.ui.Button):
-    def __init__(self, case_id, case_name, price, symbol, req_key_id=None, key_name=None):
+    def __init__(self, case_id, case_name, price, symbol, req_key_id=None, key_name=None, owner_id=None):
         if req_key_id:
-            super().__init__(style=discord.ButtonStyle.primary, label="Открыть ключом", emoji="🔑", custom_id=f"case_open_{case_id}")
+            super().__init__(style=discord.ButtonStyle.primary, label="Открыть ключом", emoji="🔑", custom_id=f"case_open_{case_id}_{owner_id or 'any'}")
         else:
-            super().__init__(style=discord.ButtonStyle.success, label=f"{price:,}", emoji="🔓", custom_id=f"case_open_{case_id}")
+            super().__init__(style=discord.ButtonStyle.success, label=f"{price:,}", emoji="🔓", custom_id=f"case_open_{case_id}_{owner_id or 'any'}")
 
         self.case_id, self.case_name, self.price, self.symbol = case_id, case_name, price, symbol
         self.req_key_id, self.key_name = req_key_id, key_name
+        self.owner_id = owner_id
 
     async def callback(self, interaction: discord.Interaction):
+        owner_id = getattr(self.view, "owner_id", self.owner_id)
+        if not await _ensure_case_owner(interaction, owner_id):
+            return
+
         await interaction.response.defer()
         is_quest_done = False
 
@@ -306,12 +321,12 @@ class CaseOpenButton(discord.ui.Button):
 
 # --- КНОПКА ТРОЙНОГО ОТКРЫТИЯ (x3) ---
 class CaseTripleOpenButton(discord.ui.Button):
-    def __init__(self, case_id, case_name, price, symbol, req_key_id=None, key_name=None):
+    def __init__(self, case_id, case_name, price, symbol, req_key_id=None, key_name=None, owner_id=None):
         super().__init__(
             style=discord.ButtonStyle.secondary,
             label="Открыть x3",
             emoji="⚡",
-            custom_id=f"case_open_x3_{case_id}"
+            custom_id=f"case_open_x3_{case_id}_{owner_id or 'any'}"
         )
         self.case_id = case_id
         self.case_name = case_name
@@ -319,8 +334,13 @@ class CaseTripleOpenButton(discord.ui.Button):
         self.symbol = symbol
         self.req_key_id = req_key_id
         self.key_name = key_name
+        self.owner_id = owner_id
 
     async def callback(self, interaction: discord.Interaction):
+        owner_id = getattr(self.view, "owner_id", self.owner_id)
+        if not await _ensure_case_owner(interaction, owner_id):
+            return
+
         await interaction.response.defer()
         is_quest_done = False
         count = 3
@@ -473,11 +493,16 @@ class CaseTripleOpenButton(discord.ui.Button):
 
 # --- КНОПКА "ЧТО В КЕЙСЕ?" ---
 class CaseInfoButton(discord.ui.Button):
-    def __init__(self, case_id, case_name, symbol):
-        super().__init__(style=discord.ButtonStyle.secondary, label="Что в кейсе?", emoji="❓", custom_id=f"case_info_{case_id}")
+    def __init__(self, case_id, case_name, symbol, owner_id=None):
+        super().__init__(style=discord.ButtonStyle.secondary, label="Что в кейсе?", emoji="❓", custom_id=f"case_info_{case_id}_{owner_id or 'any'}")
         self.case_id, self.case_name, self.symbol = case_id, case_name, symbol
+        self.owner_id = owner_id
 
     async def callback(self, interaction: discord.Interaction):
+        owner_id = getattr(self.view, "owner_id", self.owner_id)
+        if not await _ensure_case_owner(interaction, owner_id):
+            return
+
         async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
             async with db.execute("""
                 SELECT ci.item_type, ci.amount_min, ci.amount_max, ci.role_id, ci.weight, si.name
@@ -535,14 +560,19 @@ class CaseInfoButton(discord.ui.Button):
 
 # --- МЕНЮ КЕЙСОВ С КАТЕГОРИЯМИ И ПАГИНАЦИЕЙ ---
 class CategorySelect(discord.ui.Select):
-    def __init__(self, current_category):
+    def __init__(self, current_category, owner_id=None):
         options = [
             discord.SelectOption(label="Базовые", value="base", emoji="📦", default=(current_category == "base")),
             discord.SelectOption(label="Особые", value="special", emoji="✨", default=(current_category == "special"))
         ]
         super().__init__(placeholder="Выберите категорию кейсов...", min_values=1, max_values=1, options=options)
+        self.owner_id = owner_id
 
     async def callback(self, interaction: discord.Interaction):
+        owner_id = getattr(self.view, "owner_id", self.owner_id)
+        if not await _ensure_case_owner(interaction, owner_id):
+            return
+
         new_category = self.values[0]
         async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
             async with db.execute("PRAGMA table_info(cases)") as cursor:
@@ -566,12 +596,12 @@ class CategorySelect(discord.ui.Select):
             """, (new_category,)) as cursor:
                 all_cases = await cursor.fetchall()
 
-        new_view = CasesView(all_cases, symbol, jackpot, category=new_category, page=0)
+        new_view = CasesView(all_cases, symbol, jackpot, category=new_category, page=0, owner_id=owner_id)
         await interaction.response.edit_message(view=new_view)
 
 
 class PageButton(discord.ui.Button):
-    def __init__(self, label, emoji, new_page, current_page, max_pages, all_cases, symbol, jackpot, category):
+    def __init__(self, label, emoji, new_page, current_page, max_pages, all_cases, symbol, jackpot, category, owner_id=None):
         super().__init__(
             style=discord.ButtonStyle.secondary,
             label=label,
@@ -583,20 +613,26 @@ class PageButton(discord.ui.Button):
         self.symbol = symbol
         self.jackpot = jackpot
         self.category = category
+        self.owner_id = owner_id
 
     async def callback(self, interaction: discord.Interaction):
-        new_view = CasesView(self.all_cases, self.symbol, self.jackpot, category=self.category, page=self.new_page)
+        owner_id = getattr(self.view, "owner_id", self.owner_id)
+        if not await _ensure_case_owner(interaction, owner_id):
+            return
+
+        new_view = CasesView(self.all_cases, self.symbol, self.jackpot, category=self.category, page=self.new_page, owner_id=owner_id)
         await interaction.response.edit_message(view=new_view)
 
 
 class CasesView(discord.ui.LayoutView):
-    def __init__(self, all_cases, symbol, jackpot_amount, category="base", page=0):
+    def __init__(self, all_cases, symbol, jackpot_amount, category="base", page=0, owner_id=None):
         super().__init__(timeout=None)
         self.all_cases = all_cases
         self.symbol = symbol
         self.jackpot_amount = jackpot_amount
         self.category = category
         self.page = page
+        self.owner_id = owner_id
         self.per_page = 3
 
         self.max_pages = max(1, (len(all_cases) + self.per_page - 1) // self.per_page)
@@ -622,7 +658,7 @@ class CasesView(discord.ui.LayoutView):
         components.append(discord.ui.Separator(visible=True))
 
         cat_row = discord.ui.ActionRow()
-        cat_row.add_item(CategorySelect(self.category))
+        cat_row.add_item(CategorySelect(self.category, owner_id=self.owner_id))
         components.append(cat_row)
         components.append(discord.ui.Separator(visible=True))
 
@@ -651,21 +687,21 @@ class CasesView(discord.ui.LayoutView):
 
                 section = discord.ui.Section(
                     discord.ui.TextDisplay(card_text),
-                    accessory=CaseOpenButton(case_id, name, price, self.symbol, req_key_id, key_name)
+                    accessory=CaseOpenButton(case_id, name, price, self.symbol, req_key_id, key_name, owner_id=self.owner_id)
                 )
                 components.append(section)
 
                 action_row = discord.ui.ActionRow()
-                action_row.add_item(CaseTripleOpenButton(case_id, name, price, self.symbol, req_key_id, key_name))
-                action_row.add_item(CaseInfoButton(case_id, name, self.symbol))
+                action_row.add_item(CaseTripleOpenButton(case_id, name, price, self.symbol, req_key_id, key_name, owner_id=self.owner_id))
+                action_row.add_item(CaseInfoButton(case_id, name, self.symbol, owner_id=self.owner_id))
                 components.append(action_row)
 
         if self.max_pages > 1:
             components.append(discord.ui.Separator(visible=True))
             nav_row = discord.ui.ActionRow()
-            nav_row.add_item(PageButton("Назад", "◀️", self.page - 1, self.page, self.max_pages, self.all_cases, self.symbol, self.jackpot_amount, self.category))
+            nav_row.add_item(PageButton("Назад", "◀️", self.page - 1, self.page, self.max_pages, self.all_cases, self.symbol, self.jackpot_amount, self.category, owner_id=self.owner_id))
             nav_row.add_item(discord.ui.Button(style=discord.ButtonStyle.primary, label=f"{self.page+1}/{self.max_pages}", disabled=True))
-            nav_row.add_item(PageButton("Вперед", "▶️", self.page + 1, self.page, self.max_pages, self.all_cases, self.symbol, self.jackpot_amount, self.category))
+            nav_row.add_item(PageButton("Вперед", "▶️", self.page + 1, self.page, self.max_pages, self.all_cases, self.symbol, self.jackpot_amount, self.category, owner_id=self.owner_id))
             components.append(nav_row)
 
         container = discord.ui.Container(*components, accent_colour=SHOP_COLOR)
@@ -704,7 +740,7 @@ class Cases(commands.Cog):
             """) as cursor:
                 all_cases = await cursor.fetchall()
 
-        view = CasesView(all_cases, symbol, jackpot_amount, category="base", page=0)
+        view = CasesView(all_cases, symbol, jackpot_amount, category="base", page=0, owner_id=interaction.user.id)
         await interaction.followup.send(view=view)
 
 
