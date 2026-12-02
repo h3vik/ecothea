@@ -1,21 +1,24 @@
 import sys
 import asyncio
-import logging
-from discord.ext import commands
 import discord
+from discord.ext import commands
+
+from core.logger import setup_logging
+
+log = setup_logging()
+log.info("Запуск процесса бота...")
 
 try:
     from core.config import TOKEN
     from core.db import init_db
 except ImportError as e:
-    print(f"Ошибка импорта: {e}")
+    log.critical(f"Ошибка импорта: {e}")
     sys.exit(1)
 
 if not TOKEN:
-    print("Ошибка: Токен не найден.")
+    log.critical("Ошибка: Токен не найден.")
     sys.exit(1)
 
-logging.basicConfig(level=logging.INFO)
 
 class EcotheaBot(commands.Bot):
     def __init__(self):
@@ -23,10 +26,11 @@ class EcotheaBot(commands.Bot):
 
     async def setup_hook(self):
         # 1. Инициализация БД
+        log.info("Инициализация базы данных...")
         await init_db()
 
         # 2. Умная загрузка когов
-        print("Загрузка когов...")
+        log.info("Загрузка когов...")
         cogs_to_load = [
             "cogs.economy",
             "cogs.admin",
@@ -52,45 +56,47 @@ class EcotheaBot(commands.Bot):
             "cogs.admin_lock",
             "cogs.coinflip"
         ]
-        
+
         for cog in cogs_to_load:
             try:
                 await self.load_extension(cog)
-                print(f"  [+] {cog} загружен")
+                log.info(f"  [+] {cog} загружен")
             except Exception as e:
                 if "already loaded" in str(e).lower():
-                    print(f"  [~] {cog} уже загружен, пропускаем")
+                    log.warning(f"  [~] {cog} уже загружен, пропускаем")
                 else:
-                    print(f"  [!] ОШИБКА в {cog}: {e}")
-                    
-        print("Все модули обработаны.")
+                    log.exception(f"  [!] ОШИБКА в {cog}: {e}")
+
+        log.info("Все модули обработаны.")
 
         # 3. Синхронизация команд для НЕСКОЛЬКИХ серверов (мгновенно)
         GUILD_IDS = [
             1389288529095426109,  # Твой тестовый сервер
             1268643259844919326,  # Алатея
         ]
-        
-        print("Отправляю команды на синхронизацию в фон...")
+
+        log.info("Отправляю команды на синхронизацию в фон...")
         for guild_id in GUILD_IDS:
             guild = discord.Object(id=guild_id)
             self.tree.copy_global_to(guild=guild)
             try:
                 await self.tree.sync(guild=guild)
-                print(f"  [+] Команды синхронизированы для сервера {guild_id}")
+                log.info(f"  [+] Команды синхронизированы для сервера {guild_id}")
             except Exception as e:
-                print(f"  [!] Ошибка синхронизации для {guild_id}: {e}")
+                log.exception(f"  [!] Ошибка синхронизации для {guild_id}: {e}")
 
     async def on_ready(self):
-        print(f"\n✅ Бот {self.user} в сети!")
+        log.info(f"✅ Бот {self.user} в сети!")
+
 
 async def main():
     bot = EcotheaBot()
     async with bot:
         await bot.start(TOKEN)
 
+
 if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        print("\nБот выключен.")
+        log.info("Бот выключен.")
