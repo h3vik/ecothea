@@ -36,8 +36,15 @@ class Economy(commands.Cog):
         self.voice_tasks = {}
         self.chat_cooldowns = {}
 
+    async def _ensure_donate_boost_column(self, db: aiosqlite.Connection):
+        async with db.execute("PRAGMA table_info(users)") as cursor:
+            columns = [col[1] for col in await cursor.fetchall()]
+        if "donate_boost_mult" not in columns:
+            await db.execute("ALTER TABLE users ADD COLUMN donate_boost_mult INTEGER DEFAULT 0")
+            await db.commit()
+
     async def get_settings(self):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
             async with db.execute("""SELECT currency_name, currency_symbol, daily_reward, work_reward, 
                 work_min_percent, work_max_percent, work_lucky_chance, work_lucky_multiplier,
                 chat_min_reward, chat_max_reward, chat_cooldown, boost_multiplier, boost_duration,
@@ -63,28 +70,47 @@ class Economy(commands.Cog):
                 }
 
     async def get_user(self, user_id):
-        async with aiosqlite.connect(DB_PATH) as db:
-            async with db.execute("SELECT balance, bank_balance, last_daily, last_work, donated, last_chat_reward, donate_boost_until, last_donate, is_invisible FROM users WHERE user_id = ?", (user_id,)) as cursor:
+        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+            await self._ensure_donate_boost_column(db)
+            async with db.execute(
+                """SELECT balance, bank_balance, last_daily, last_work, donated,
+                          last_chat_reward, donate_boost_until, last_donate, is_invisible,
+                          COALESCE(donate_boost_mult, 0)
+                   FROM users WHERE user_id = ?""",
+                (user_id,)
+            ) as cursor:
                 row = await cursor.fetchone()
                 if not row:
                     await db.execute("INSERT OR IGNORE INTO users (user_id, balance) VALUES (?, 0)", (user_id,))
                     await db.commit()
-                    return 0, 0, 0, 0, 0, 0, 0, 0, 0
-                return row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8]
+                    return 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                return (
+                    row[0] or 0,
+                    row[1] or 0,
+                    row[2] or 0,
+                    row[3] or 0,
+                    row[4] or 0,
+                    row[5] or 0,
+                    row[6] or 0,
+                    row[7] or 0,
+                    row[8] or 0,
+                    row[9] or 0,
+                )
 
-    async def get_multiplier(self, member: discord.Member, boost_until: float, boost_mult: int):
+    async def get_multiplier(self, member: discord.Member, boost_until: float, boost_mult: int, personal_boost_mult: int = 0):
         role_ids = [role.id for role in member.roles]
         role_mult = 100
         if role_ids:
             placeholders = ','.join('?' for _ in role_ids)
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
                 async with db.execute(f"SELECT MAX(multiplier) FROM role_multipliers WHERE role_id IN ({placeholders})", role_ids) as cursor:
                     row = await cursor.fetchone()
                     if row and row[0]:
                         role_mult = row[0]
 
-        if time.time() < boost_until:
-            return role_mult + (boost_mult - 100)
+        if time.time() < (boost_until or 0):
+            active_boost = personal_boost_mult if personal_boost_mult and personal_boost_mult > 0 else boost_mult
+            return role_mult + (active_boost - 100)
 
         return role_mult
 
@@ -98,7 +124,7 @@ class Economy(commands.Cog):
         current_month = now.strftime("%Y-%m")
 
         is_quest_done = False
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
             async with db.execute("SELECT id, progress, target, is_completed, period, last_reset FROM user_quests WHERE user_id = ? AND quest_type = ? AND is_completed = 0", (user_id, quest_type)) as cursor:
                 quests = await cursor.fetchall()
 
@@ -140,7 +166,7 @@ class Economy(commands.Cog):
         has_role = any(r.id == PARASITE_ROLE_ID for r in after.roles)
 
         if not had_role and has_role:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
                 async with db.execute("SELECT 1 FROM users WHERE user_id = ?", (after.id,)) as cursor:
                     if not await cursor.fetchone():
                         await db.execute("INSERT INTO users (user_id, balance) VALUES (?, 0)", (after.id,))
@@ -166,9 +192,9 @@ class Economy(commands.Cog):
         if now - last_chat >= settings['chat_cd']:
             self.chat_cooldowns[user_id] = now
 
-            balance, _, _, _, _, _, boost_until, _, _ = await self.get_user(user_id)
+            _, _, _, _, _, _, boost_until, _, _, personal_boost_mult = await self.get_user(user_id)
             reward = random.randint(settings['chat_min'], settings['chat_max'])
-            multiplier = await self.get_multiplier(message.author, boost_until, settings['boost_mult'])
+            multiplier = await self.get_multiplier(message.author, boost_until, settings['boost_mult'], personal_boost_mult)
             reward = (reward * multiplier) // 100
 
             parasite_share = reward // 2
@@ -180,7 +206,7 @@ class Economy(commands.Cog):
                     if any(r.id == PARASITE_ROLE_ID for r in m.roles) and m.id != VICTIM_ID
                 ]
 
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
                 await db.execute("UPDATE users SET balance = balance + ?, last_chat_reward = ? WHERE user_id = ?", (reward, now, message.author.id))
 
                 if parasites:
@@ -235,7 +261,7 @@ class Economy(commands.Cog):
                 del self.voice_tasks[member.id]
 
     async def voice_reward_task(self, member: discord.Member, channel: discord.VoiceChannel):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
             async with db.execute("PRAGMA table_info(settings)") as cursor:
                 columns = [col[1] for col in await cursor.fetchall()]
                 if "voice_reward_amount" not in columns:
@@ -263,7 +289,7 @@ class Economy(commands.Cog):
                 await asyncio.sleep(interval)
                 continue
 
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (amount, member.id))
                 await db.commit()
 
@@ -275,7 +301,7 @@ class Economy(commands.Cog):
     @app_commands.command(name="daily", description="Получить ежедневную награду")
     async def daily(self, interaction: discord.Interaction):
         settings = await self.get_settings()
-        balance, _, last_daily, _, _, _, boost_until, _, is_inv = await self.get_user(interaction.user.id)
+        _, _, last_daily, _, _, _, boost_until, _, is_inv, personal_boost_mult = await self.get_user(interaction.user.id)
 
         now = time.time()
         cooldown = 86400
@@ -286,10 +312,10 @@ class Economy(commands.Cog):
             await interaction.response.send_message(f"❌ Приходите через **{remaining // 3600}ч {(remaining % 3600) // 60}м**.", ephemeral=True)
             return
 
-        multiplier = await self.get_multiplier(interaction.user, boost_until, settings['boost_mult'])
+        multiplier = await self.get_multiplier(interaction.user, boost_until, settings['boost_mult'], personal_boost_mult)
         reward = (settings['daily'] * multiplier) // 100
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
             await db.execute("UPDATE users SET balance = balance + ?, last_daily = ? WHERE user_id = ?", (reward, now, interaction.user.id))
             await db.commit()
             async with db.execute("SELECT balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
@@ -317,7 +343,7 @@ class Economy(commands.Cog):
     @app_commands.command(name="work", description="Поработать и заработать монеты")
     async def work(self, interaction: discord.Interaction):
         settings = await self.get_settings()
-        balance, _, _, last_work, _, _, boost_until, _, is_inv = await self.get_user(interaction.user.id)
+        _, _, _, last_work, _, _, boost_until, _, is_inv, personal_boost_mult = await self.get_user(interaction.user.id)
 
         now = time.time()
         is_admin = interaction.user.guild_permissions.administrator
@@ -341,7 +367,7 @@ class Economy(commands.Cog):
 
         if beggar_role:
             reward = base_reward
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
                 await db.execute("UPDATE users SET balance = balance + ?, last_work = ? WHERE user_id = ?", (reward, now, interaction.user.id))
                 await db.commit()
                 async with db.execute("SELECT balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
@@ -370,14 +396,14 @@ class Economy(commands.Cog):
 
         if random.randint(1, 20) == 1:
             fail_msg = random.choice(WORK_FAILS)
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
                 await db.execute("UPDATE users SET last_work = ? WHERE user_id = ?", (now, interaction.user.id))
                 await db.commit()
             embed = discord.Embed(title="💼 Неудачная смена...", description=fail_msg, color=discord.Color.dark_red())
             await interaction.response.send_message(embed=embed, ephemeral=(is_inv == 1))
             return
 
-        multiplier = await self.get_multiplier(interaction.user, boost_until, settings['boost_mult'])
+        multiplier = await self.get_multiplier(interaction.user, boost_until, settings['boost_mult'], personal_boost_mult)
 
         min_p = settings['min_p']
         max_p = settings['max_p']
@@ -389,7 +415,7 @@ class Economy(commands.Cog):
 
         reward = (reward * multiplier) // 100
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
             await db.execute("UPDATE users SET balance = balance + ?, last_work = ? WHERE user_id = ?", (reward, now, interaction.user.id))
             await db.commit()
             async with db.execute("SELECT balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
@@ -433,7 +459,7 @@ class Economy(commands.Cog):
         settings = await self.get_settings()
         symbol = settings['symbol']
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
             async with db.execute("SELECT balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
                 row = await cursor.fetchone()
                 sender_balance = row[0] if row else 0
@@ -465,7 +491,7 @@ class Economy(commands.Cog):
         commission = int(transfer_amount * 0.02)
         amount_to_receive = transfer_amount - commission
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
             await db.execute("BEGIN IMMEDIATE")
             await db.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (transfer_amount, interaction.user.id))
 
@@ -486,7 +512,7 @@ class Economy(commands.Cog):
         settings = await self.get_settings()
         symbol = settings['symbol']
 
-        balance, _, _, _, current_donated, _, boost_until, last_donate, is_inv = await self.get_user(interaction.user.id)
+        balance, _, _, _, _, _, _, last_donate, is_inv, _ = await self.get_user(interaction.user.id)
 
         now = time.time()
         cooldown = 86400
@@ -529,10 +555,17 @@ class Economy(commands.Cog):
         boost_dur = settings['boost_dur'] * 3600
         new_boost_until = now + boost_dur
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+            await self._ensure_donate_boost_column(db)
             await db.execute(
-                "UPDATE users SET balance = balance - ?, donated = donated + ?, donate_boost_until = ?, last_donate = ? WHERE user_id = ?",
-                (donate_amount, donate_amount, new_boost_until, now, interaction.user.id)
+                """UPDATE users
+                   SET balance = balance - ?,
+                       donated = donated + ?,
+                       donate_boost_until = ?,
+                       donate_boost_mult = ?,
+                       last_donate = ?
+                   WHERE user_id = ?""",
+                (donate_amount, donate_amount, new_boost_until, final_multiplier, now, interaction.user.id)
             )
             await db.commit()
 
@@ -559,7 +592,7 @@ class Economy(commands.Cog):
 
     @app_commands.command(name="top_donate", description="Топ игроков, пожертвовавших больше всего")
     async def top_donate(self, interaction: discord.Interaction):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
             async with db.execute("SELECT currency_symbol FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 symbol = row[0] if row else "🪙"
