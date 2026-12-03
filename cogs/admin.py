@@ -4,7 +4,7 @@ from discord import app_commands
 import aiosqlite
 from core.config import DB_PATH
 
-# --- МОДАЛКИ ---
+
 class BoostSettingsModal(discord.ui.Modal, title="Настройки благословения"):
     def __init__(self, c_min_mult, c_max_mult, c_dur, c_min_sum, c_max_sum):
         super().__init__()
@@ -13,7 +13,7 @@ class BoostSettingsModal(discord.ui.Modal, title="Настройки благо�
         self.dur_input = discord.ui.TextInput(label="Длительность (в часах)", default=str(c_dur), max_length=3)
         self.min_sum_input = discord.ui.TextInput(label="Мин. сумма для баффа", default=str(c_min_sum), max_length=10)
         self.max_sum_input = discord.ui.TextInput(label="Макс. сумма для баффа", default=str(c_max_sum), max_length=10)
-        
+
         self.add_item(self.min_mult_input)
         self.add_item(self.max_mult_input)
         self.add_item(self.dur_input)
@@ -34,17 +34,18 @@ class BoostSettingsModal(discord.ui.Modal, title="Настройки благо�
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute(
                 """UPDATE settings SET boost_mult_min = ?, boost_multiplier = ?, boost_duration = ?, 
-                   donate_min_amount = ?, donate_max_amount = ? WHERE id = 1""", 
+                   donate_min_amount = ?, donate_max_amount = ? WHERE id = 1""",
                 (min_m, max_m, dur, min_s, max_s)
             )
             await db.commit()
-            
+
         await interaction.response.send_message(
             f"✅ Настройки сохранены!\n"
             f"Множитель: от **x{min_m/100}** (при {min_s:,}) до **x{max_m/100}** (при {max_s:,}).\n"
-            f"Длительность: **{dur}ч.**", 
+            f"Длительность: **{dur}ч.**",
             ephemeral=True
         )
+
 
 class ChatSettingsModal(discord.ui.Modal, title="Настройки награды за чат"):
     def __init__(self, current_min, current_max, current_cd):
@@ -68,8 +69,9 @@ class ChatSettingsModal(discord.ui.Modal, title="Настройки наград
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute("UPDATE settings SET chat_min_reward = ?, chat_max_reward = ?, chat_cooldown = ? WHERE id = 1", (min_r, max_r, cd))
             await db.commit()
-            
-        await interaction.response.send_message(f"✅ Настройки активности сохранены!", ephemeral=True)
+
+        await interaction.response.send_message("✅ Настройки активности сохранены!", ephemeral=True)
+
 
 class WorkSettingsModal(discord.ui.Modal, title="Настройки команды /work"):
     def __init__(self, current_work, current_min, current_max, current_lucky, current_mult):
@@ -99,8 +101,9 @@ class WorkSettingsModal(discord.ui.Modal, title="Настройки команд
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute("""UPDATE settings SET work_reward = ?, work_min_percent = ?, work_max_percent = ?, work_lucky_chance = ?, work_lucky_multiplier = ? WHERE id = 1""", (work, min_p, max_p, lucky, mult))
             await db.commit()
-            
-        await interaction.response.send_message(f"✅ Настройки `/work` сохранены!", ephemeral=True)
+
+        await interaction.response.send_message("✅ Настройки `/work` сохранены!", ephemeral=True)
+
 
 class SettingsModal(discord.ui.Modal, title="Настройки валюты"):
     def __init__(self, current_name, current_symbol):
@@ -114,7 +117,8 @@ class SettingsModal(discord.ui.Modal, title="Настройки валюты"):
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute("UPDATE settings SET currency_name = ?, currency_symbol = ? WHERE id = 1", (self.name_input.value, self.symbol_input.value))
             await db.commit()
-        await interaction.response.send_message(f"✅ Валюта изменена!", ephemeral=True)
+        await interaction.response.send_message("✅ Валюта изменена!", ephemeral=True)
+
 
 class VoiceSettingsModal(discord.ui.Modal, title="Настройки наград за войс"):
     amount_input = discord.ui.TextInput(label="Монет за 1 раз", placeholder="300", max_length=10)
@@ -148,7 +152,7 @@ class VoiceSettingsModal(discord.ui.Modal, title="Настройки награ�
 
         await interaction.response.send_message(f"✅ Настройки войса сохранены!\nВыдача: **{amount}** монет каждые **{interval_mins}** мин.", ephemeral=True)
 
-# --- ПАНЕЛЬ УПРАВЛЕНИЯ ---
+
 class SettingsView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=180)
@@ -196,8 +200,9 @@ class SettingsView(discord.ui.View):
                 row = await cursor.fetchone()
                 amount = row[0] if row else 300
                 interval = row[1] if row else 600
-        
+
         await interaction.response.send_modal(VoiceSettingsModal(amount, interval))
+
 
 class Admin(commands.Cog):
     def __init__(self, bot):
@@ -209,20 +214,39 @@ class Admin(commands.Cog):
         embed = discord.Embed(title="⚙️ Настройки экономики", description="Выберите категорию настроек:", color=discord.Color.blurple())
         await interaction.response.send_message(embed=embed, view=SettingsView(), ephemeral=True)
 
-    @app_commands.command(name="addmoney", description="Выдать или забрать деньги (Админ)")
+    @app_commands.command(name="addmoney", description="Выдать или забрать деньги в кошельке или банке (Админ)")
+    @app_commands.describe(
+        member="Пользователь",
+        amount="Сумма (может быть отрицательной)",
+        target="Куда начислить или откуда забрать"
+    )
+    @app_commands.choices(target=[
+        app_commands.Choice(name="Кошелёк", value="wallet"),
+        app_commands.Choice(name="Банк (/bank)", value="bank"),
+    ])
     @app_commands.default_permissions(administrator=True)
-    async def addmoney(self, interaction: discord.Interaction, member: discord.Member, amount: int):
+    async def addmoney(
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member,
+        amount: int,
+        target: app_commands.Choice[str] | None = None
+    ):
+        selected_target = target.value if target else "wallet"
+        column = "bank_balance" if selected_target == "bank" else "balance"
+        place_name = "Банк" if selected_target == "bank" else "Кошелёк"
+
         async with aiosqlite.connect(DB_PATH) as db:
-            async with db.execute("SELECT balance FROM users WHERE user_id = ?", (member.id,)) as cursor:
+            async with db.execute(f"SELECT {column} FROM users WHERE user_id = ?", (member.id,)) as cursor:
                 row = await cursor.fetchone()
             if row is None:
-                await db.execute("INSERT INTO users (user_id, balance) VALUES (?, 0)", (member.id,))
+                await db.execute("INSERT INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (member.id,))
                 current_balance = 0
             else:
-                current_balance = row[0]
+                current_balance = row[0] or 0
 
             new_balance = current_balance + amount
-            await db.execute("UPDATE users SET balance = ? WHERE user_id = ?", (new_balance, member.id))
+            await db.execute(f"UPDATE users SET {column} = ? WHERE user_id = ?", (new_balance, member.id))
             await db.commit()
 
             async with db.execute("SELECT currency_symbol FROM settings WHERE id = 1") as cursor:
@@ -230,8 +254,16 @@ class Admin(commands.Cog):
                 symbol = sym_row[0] if sym_row else "🪙"
 
         color = discord.Color.green() if amount >= 0 else discord.Color.red()
-        embed = discord.Embed(title="💰 Изменение баланса", description=f"Пользователю {member.mention} выдано/забрано **{abs(amount):,}** {symbol}.\nБаланс: **{new_balance:,}**", color=color)
+        embed = discord.Embed(
+            title="💰 Изменение баланса",
+            description=(
+                f"Пользователю {member.mention} выдано/забрано **{abs(amount):,}** {symbol} ({place_name}).\n"
+                f"Новый баланс ({place_name}): **{new_balance:,}** {symbol}"
+            ),
+            color=color
+        )
         await interaction.response.send_message(embed=embed)
+
 
 async def setup(bot):
     await bot.add_cog(Admin(bot))
