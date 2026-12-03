@@ -13,13 +13,18 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from core.config import DB_PATH
 
-# 🚀 ID РОЛИ ЛУДИКА (ЗАМЕНИ НА СВОЙ)
 LUDIK_ROLE_ID = 123456789012345678
 
 W, H = 512, 512
 BASE = Path(__file__).resolve().parent.parent
 COIN_DIR = BASE / "assets"
 FONT_CACHE = {}
+
+
+def _has_beggar_role(member: discord.abc.User | None) -> bool:
+    if isinstance(member, discord.Member):
+        return any("Нищий" in r.name for r in member.roles)
+    return False
 
 
 def get_font(size: int, bold: bool = False):
@@ -44,10 +49,10 @@ def get_font(size: int, bold: bool = False):
                 FONT_CACHE[key] = loaded
                 return loaded
         except OSError as e:
-            print(f"[coinflip] Не удалось загрузить шрифт {p}: {e}")
+            print(f"[coinflip] {p}: {e}")
             continue
 
-    print(f"[coinflip] ВНИМАНИЕ: TTF-шрифт не найден! Проверь папку {COIN_DIR} — используется load_default()")
+    print(f"[coinflip] {COIN_DIR}")
     fallback = ImageFont.load_default()
     FONT_CACHE[key] = fallback
     return fallback
@@ -62,7 +67,7 @@ def draw_coin_frame(coin_filename, player_name, choice, bet, result_text=None, i
     try:
         coin = Image.open(coin_path).convert("RGBA")
     except Exception as e:
-        print(f"Ошибка загрузки {coin_path}: {e}")
+        print(f"{coin_path}: {e}")
         coin = Image.new("RGBA", (W, H), (0, 0, 0, 0))
 
     if scale_x < 1.0:
@@ -134,6 +139,13 @@ class Coinflip(commands.Cog):
         app_commands.Choice(name="Ребро (x10)", value="edge")
     ])
     async def coinflip(self, interaction: discord.Interaction, bet: int, choice: app_commands.Choice[str]):
+        if _has_beggar_role(interaction.user):
+            await interaction.response.send_message(
+                "❌ Роли **Нищий** запрещено играть в казино — сначала расплатитесь с долгами через `/work`!",
+                ephemeral=True
+            )
+            return
+
         choice_value = choice.value
         choice_name = choice.name
 
