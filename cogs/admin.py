@@ -1,8 +1,21 @@
+import time
 import discord
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
 from core.config import DB_PATH
+
+
+def _format_remaining(seconds: float) -> str:
+    rem = max(0, int(seconds))
+    hours = rem // 3600
+    minutes = (rem % 3600) // 60
+    secs = rem % 60
+    if hours > 0:
+        return f"{hours}ч {minutes}м"
+    if minutes > 0:
+        return f"{minutes}м {secs}с"
+    return f"{secs}с"
 
 
 class BoostSettingsModal(discord.ui.Modal, title="Настройки благословения"):
@@ -263,6 +276,140 @@ class Admin(commands.Cog):
             color=color
         )
         await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="removemult", description="Снять активный личный множитель наград с игрока (Админ)")
+    @app_commands.describe(member="Игрок, с которого нужно снять множитель")
+    @app_commands.default_permissions(administrator=True)
+    async def removemult(self, interaction: discord.Interaction, member: discord.Member):
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute("PRAGMA table_info(users)") as cursor:
+                columns = [col[1] for col in await cursor.fetchall()]
+            if "donate_boost_mult" not in columns:
+                await db.execute("ALTER TABLE users ADD COLUMN donate_boost_mult INTEGER DEFAULT 0")
+                await db.commit()
+
+            async with db.execute(
+                "SELECT donate_boost_until, donate_boost_mult FROM users WHERE user_id = ?",
+                (member.id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+
+            if row is None:
+                await db.execute(
+                    "INSERT INTO users (user_id, balance, bank_balance, donate_boost_until, donate_boost_mult) VALUES (?, 0, 0, 0, 0)",
+                    (member.id,)
+                )
+                await db.commit()
+                await interaction.response.send_message(
+                    f"ℹ️ У {member.mention} не было записи в базе, личный множитель сброшен.",
+                    ephemeral=True
+                )
+                return
+
+            old_until = row[0] or 0
+            old_mult = row[1] or 0
+
+            await db.execute(
+                "UPDATE users SET donate_boost_until = 0, donate_boost_mult = 0 WHERE user_id = ?",
+                (member.id,)
+            )
+            await db.commit()
+
+        embed = discord.Embed(
+            title="🧹 Личный множитель снят",
+            description=(
+                f"Игроку {member.mention} сброшен личный буст от пожертвований.\n"
+                f"Прошлый множитель: **{f'x{old_mult/100}' if old_mult else 'не задан'}** | "
+                f"Таймер: **{'активен' if old_until > 0 else 'неактивен'}**"
+            ),
+            color=discord.Color.orange()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="checkmult", description="Проверить источники множителя и оставшееся время бустов игрока (Админ)")
+    @app_commands.describe(member="Игрок для проверки")
+    @app_commands.default_permissions(administrator=True)
+    async def checkmult(self, interaction: discord.Interaction, member: discord.Member):
+        now = time.time()
+        role_ids = [r.id for r in member.roles]
+        role_mult = 100
+        best_role_name = None
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute("PRAGMA table_info(users)") as cursor:
+                u_cols = [col[1] for col in await cursor.fetchall()]
+            if "donate_boost_mult" not in u_cols:
+                await db.execute("ALTER TABLE users ADD COLUMN donate_boost_mult INTEGER DEFAULT 0")
+                await db.commit()
+
+            if role_ids:
+                placeholders = ",".join("?" for _ in role_ids)
+                async with db.execute(
+                    f"SELECT role_id, multiplier FROM role_multipliers WHERE role_id IN ({placeholders}) ORDER BY multiplier DESC LIMIT 1",
+                    role_ids
+                ) as cursor:
+                    r_row = await cursor.fetchone()
+                    if r_row and r_row[1]:
+                        role_mult = int(r_row[1])
+                        role_obj = interaction.guild.get_role(r_row[0]) if interaction.guild else None
+                        best_role_name = role_obj.name if role_obj else f"ID {r_row[0]}"
+
+            async with db.execute(
+                "SELECT donate_boost_until, COALESCE(donate_boost_mult, 0) FROM users WHERE user_id = ?",
+                (member.id,)
+            ) as cursor:
+                u_row = await cursor.fetchone()
+                personal_until = float(u_row[0] or 0) if u_row else 0.0
+                personal_mult_val = int(u_row[1] or 0) if u_row else 0
+
+            async with db.execute("SELECT boost_multiplier FROM settings WHERE id = 1") as cursor:
+                s_row = await cursor.fetchone()
+                default_boost_mult = int(s_row[0] or 200) if s_row else 200
+
+            fund_mult_val = 150
+            fund_label = "1.5x"
+            fund_until = 0.0
+            async with db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='server_fund'") as cursor:
+                if await cursor.fetchone():
+                    async with db.execute("SELECT bonus_mult, mult_label, buff_until FROM server_fund WHERE id = 1") as f_cur:
+                        f_row = await f_cur.fetchone()
+                        if f_row:
+                            fund_mult_val = int(f_row[0] or 150)
+                            fund_label = f_row[1] or f"{fund_mult_val/100:g}x"
+                            fund_until = float(f_row[2] or 0)
+
+        total_mult = role_mult
+        lines = []
+
+        if best_role_name:
+            lines.append(f"🎭 **Роль ({best_role_name}):** `x{role_mult/100:g}` (навсегда, пока есть роль)")
+        else:
+            lines.append(f"🎭 **База / Роли:** `x{role_mult/100:g}` (бонусных ролей нет)")
+
+        if now < personal_until:
+            active_p_mult = personal_mult_val if personal_mult_val > 0 else default_boost_mult
+            bonus_p = active_p_mult - 100
+            total_mult += bonus_p
+            rem_p = _format_remaining(personal_until - now)
+            lines.append(f"✨ **Личный /donate:** `+{bonus_p}%` (`x{active_p_mult/100:g}`), осталось **{rem_p}**")
+        else:
+            lines.append("✨ **Личный /donate:** не активен")
+
+        if now < fund_until:
+            bonus_f = fund_mult_val - 100
+            total_mult += bonus_f
+            rem_f = _format_remaining(fund_until - now)
+            lines.append(f"🏦 **Копилка сервера ({fund_label}):** `+{bonus_f}%`, осталось **{rem_f}**")
+        else:
+            lines.append("🏦 **Копилка сервера:** не активна")
+
+        embed = discord.Embed(
+            title=f"📊 Множители игрока {member.display_name}",
+            description="\n".join(lines),
+            color=discord.Color.blurple()
+        )
+        embed.add_field(name="Итоговый множитель", value=f"**x{total_mult/100:g}** (`{total_mult}%`)", inline=False)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 async def setup(bot):
