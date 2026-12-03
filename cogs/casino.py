@@ -16,6 +16,13 @@ W, H = 1536, 1024
 BASE = Path(__file__).resolve().parent.parent
 ASSETS_DIR = BASE / "assets"
 
+
+def _has_beggar_role(member: discord.abc.User | None) -> bool:
+    if isinstance(member, discord.Member):
+        return any("Нищий" in r.name for r in member.roles)
+    return False
+
+
 def font(size, bold=False):
     font_name = "arialbd.ttf" if bold else "arial.ttf"
     candidates = [
@@ -33,8 +40,10 @@ def font(size, bold=False):
             pass
     return ImageFont.load_default()
 
+
 def rounded(draw, xy, radius, fill, outline=None, width=1):
     draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
+
 
 def fit_avatar(path, size=(327, 286)):
     try:
@@ -54,12 +63,14 @@ def fit_avatar(path, size=(327, 286)):
         im = im.crop((0, y, im.width, y + nh))
     return im.resize(size, Image.Resampling.LANCZOS)
 
+
 def paste_rounded(base, avatar, xy, radius=18):
     x, y = xy
     mask = Image.new("L", avatar.size, 0)
     md = ImageDraw.Draw(mask)
     md.rounded_rectangle((0, 0, avatar.width - 1, avatar.height - 1), radius, fill=255)
     base.paste(avatar, (x, y), mask)
+
 
 def draw_card(draw, x, y, rank, suit="♠", face_down=False, scale=1.0):
     cw, ch = int(82 * scale), int(100 * scale)
@@ -76,6 +87,7 @@ def draw_card(draw, x, y, rank, suit="♠", face_down=False, scale=1.0):
     draw.text((x + 10, y + 3), str(rank), font=font(int(32 * scale), True), fill=col)
     draw.text((x + cw / 2, y + ch / 2 + 10), suit, font=font(int(43 * scale), True), fill=col, anchor="mm")
     return cw
+
 
 async def render_blackjack_image(player, dealer, player_cards, dealer_cards, bet, symbol, status, hide_dealer=True):
     p_avatar_path = f"temp_{player.id}.png"
@@ -161,6 +173,7 @@ async def render_blackjack_image(player, dealer, player_cards, dealer_cards, bet
 
     return discord.File(buffer, filename="blackjack.png")
 
+
 def calculate_score(hand):
     score = sum(card[2] for card in hand)
     aces = sum(1 for card in hand if card[0] == "A")
@@ -168,6 +181,7 @@ def calculate_score(hand):
         score -= 10
         aces -= 1
     return score
+
 
 async def advance_casino_quest(db, user_id: int):
     now = datetime.now()
@@ -194,6 +208,7 @@ async def advance_casino_quest(db, user_id: int):
                 await db.execute("UPDATE user_quests SET progress = ?, is_completed = 1 WHERE id = ?", (target, q_id))
             else:
                 await db.execute("UPDATE user_quests SET progress = ? WHERE id = ?", (new_progress, q_id))
+
 
 class BlackjackVisualView(discord.ui.View):
     def __init__(self, bot, bet, symbol, player_hand, dealer_hand, deck, user_id, guild):
@@ -276,30 +291,7 @@ class BlackjackVisualView(discord.ui.View):
         else:
             await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
 
-    @discord.ui.button(label="Взять", style=discord.ButtonStyle.success, emoji="🃏")
-    async def hit(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer()
-        self.player_hand.append(self.deck.pop())
-        score = calculate_score(self.player_hand)
-
-        if score > 21:
-            await self.end_game(interaction, "lose")
-            return
-
-        if score == 21:
-            for child in self.children:
-                child.disabled = True
-            await self.stand(interaction, button)
-            return
-
-        for child in self.children:
-            if child.label == "Удвоить":
-                child.disabled = True
-
-        await self.update_board(interaction, "Ваш ход", hide_dealer=True)
-
-    @discord.ui.button(label="Хватит", style=discord.ButtonStyle.danger, emoji="🛑")
-    async def stand(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def _run_stand(self, interaction: discord.Interaction):
         if not interaction.response.is_done():
             await interaction.response.defer()
 
@@ -315,6 +307,32 @@ class BlackjackVisualView(discord.ui.View):
             await self.end_game(interaction, "draw")
         else:
             await self.end_game(interaction, "lose")
+
+    @discord.ui.button(label="Взять", style=discord.ButtonStyle.success, emoji="🃏")
+    async def hit(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()
+        self.player_hand.append(self.deck.pop())
+        score = calculate_score(self.player_hand)
+
+        if score > 21:
+            await self.end_game(interaction, "lose")
+            return
+
+        if score == 21:
+            for child in self.children:
+                child.disabled = True
+            await self._run_stand(interaction)
+            return
+
+        for child in self.children:
+            if child.label == "Удвоить":
+                child.disabled = True
+
+        await self.update_board(interaction, "Ваш ход", hide_dealer=True)
+
+    @discord.ui.button(label="Хватит", style=discord.ButtonStyle.danger, emoji="🛑")
+    async def stand_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._run_stand(interaction)
 
     @discord.ui.button(label="Удвоить", style=discord.ButtonStyle.primary, emoji="💰")
     async def double_down(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -350,14 +368,20 @@ class BlackjackVisualView(discord.ui.View):
         else:
             await self.end_game(interaction, "lose")
 
+
 class CasinoVisual(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
     @app_commands.command(name="blackjack", description="Сыграть в Блэкджек с красивой картинкой")
     async def blackjack_visual(self, interaction: discord.Interaction, bet: int):
-        
-        # 🚀 ОТКЛАДЫВАЕМ ОТВЕТ, ЧТОБЫ НЕ БЫЛО ТАЙМАУТА
+        if _has_beggar_role(interaction.user):
+            await interaction.response.send_message(
+                "❌ Роли **Нищий** запрещено играть в казино — сначала расплатитесь с долгами через `/work`!",
+                ephemeral=True
+            )
+            return
+
         await interaction.response.defer()
 
         async with aiosqlite.connect(DB_PATH) as db:
@@ -439,6 +463,7 @@ class CasinoVisual(commands.Cog):
 
         await interaction.followup.send(embed=embed, file=file, view=view)
         view.message = await interaction.original_response()
+
 
 async def setup(bot):
     await bot.add_cog(CasinoVisual(bot))
