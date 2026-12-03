@@ -386,7 +386,7 @@ class Economy(commands.Cog):
                 repaid_amount = 0
                 if cur_bank < 0 and reward > 0:
                     debt = abs(cur_bank)
-                    share = 0.75 if is_golden_beggar else 0.50
+                    share = 0.5 if is_golden_beggar else 0.50
                     repaid_amount = min(debt, max(1, int(reward * share)))
 
                 pocket_gain = reward - repaid_amount
