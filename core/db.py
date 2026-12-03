@@ -213,6 +213,7 @@ async def init_db():
             if "ttt_wins_today" not in columns: await db.execute("ALTER TABLE users ADD COLUMN ttt_wins_today INTEGER DEFAULT 0")
             if "last_ttt_date" not in columns: await db.execute("ALTER TABLE users ADD COLUMN last_ttt_date TEXT DEFAULT ''")
             if "notify_quests" not in columns: await db.execute("ALTER TABLE users ADD COLUMN notify_quests INTEGER DEFAULT 0")
+            if "donate_boost_mult" not in columns: await db.execute("ALTER TABLE users ADD COLUMN donate_boost_mult INTEGER DEFAULT 0")    
             # НАШИ ДОБАВЛЕНИЯ
             if "is_invisible" not in columns: await db.execute("ALTER TABLE users ADD COLUMN is_invisible INTEGER DEFAULT 0")
             if "has_paid_debt" not in columns: await db.execute("ALTER TABLE users ADD COLUMN has_paid_debt INTEGER DEFAULT 0")
