@@ -9,8 +9,14 @@ from core.config import DB_PATH
 
 RED_NUMBERS = [1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]
 
-# 🚀 ID РОЛИ ЛУДИКА
 LUDIK_ROLE_ID = 1575241609019265186
+
+
+def _has_beggar_role(member: discord.abc.User | None) -> bool:
+    if isinstance(member, discord.Member):
+        return any("Нищий" in r.name for r in member.roles)
+    return False
+
 
 class Roulette(commands.Cog):
     def __init__(self, bot):
@@ -22,6 +28,13 @@ class Roulette(commands.Cog):
         choice="На что ставим: red, black, green или число (0-36)"
     )
     async def roulette(self, interaction: discord.Interaction, bet: int, choice: str):
+        if _has_beggar_role(interaction.user):
+            await interaction.response.send_message(
+                "❌ Роли **Нищий** запрещено играть в казино — сначала расплатитесь с долгами через `/work`!",
+                ephemeral=True
+            )
+            return
+
         choice = choice.lower().strip()
 
         if bet <= 0:
@@ -41,7 +54,7 @@ class Roulette(commands.Cog):
 
         async with aiosqlite.connect(DB_PATH) as db:
             today_str = datetime.now().strftime("%Y-%m-%d")
-            
+
             async with db.execute("SELECT currency_symbol, roulette_min_bet, roulette_max_bet, roulette_daily_limit FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 symbol, min_bet, max_bet, daily_limit = row
@@ -53,7 +66,7 @@ class Roulette(commands.Cog):
             if bet < min_bet:
                 await interaction.response.send_message(f"❌ Минимальная ставка — **{min_bet:,}** {symbol}.", ephemeral=True)
                 return
-            
+
             if bet > actual_max_bet:
                 await interaction.response.send_message(f"❌ Максимальная ставка — **{actual_max_bet:,}** {symbol}.", ephemeral=True)
                 return
@@ -61,7 +74,7 @@ class Roulette(commands.Cog):
             async with db.execute("SELECT last_bj_date, bj_plays_today FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
                 u_row = await cursor.fetchone()
                 last_date, plays_today = u_row if u_row else ("", 0)
-            
+
             if last_date != today_str:
                 await db.execute("UPDATE users SET last_bj_date = ?, bj_plays_today = 0 WHERE user_id = ?", (today_str, interaction.user.id))
                 plays_today = 0
@@ -84,29 +97,32 @@ class Roulette(commands.Cog):
                 return
 
             await db.execute("UPDATE users SET balance = balance - ?, bj_plays_today = bj_plays_today + 1 WHERE user_id = ?", (bet, interaction.user.id))
-            
+
             now = datetime.now()
             today = now.strftime("%Y-%m-%d")
             current_week = now.strftime("%Y-W%W")
             current_month = now.strftime("%Y-%m")
-            
+
             async with db.execute("SELECT id, progress, target, is_completed, period, last_reset FROM user_quests WHERE user_id = ? AND quest_type = 'casino' AND is_completed = 0", (interaction.user.id,)) as q_cursor:
                 quests = await q_cursor.fetchall()
-            
+
             for q in quests:
                 q_id, progress, target, is_completed, period, last_reset = q
                 is_valid = False
-                if period == "daily" and last_reset == today: is_valid = True
-                elif period == "weekly" and last_reset == current_week: is_valid = True
-                elif period == "monthly" and last_reset == current_month: is_valid = True
-                
+                if period == "daily" and last_reset == today:
+                    is_valid = True
+                elif period == "weekly" and last_reset == current_week:
+                    is_valid = True
+                elif period == "monthly" and last_reset == current_month:
+                    is_valid = True
+
                 if is_valid:
                     new_progress = progress + 1
                     if new_progress >= target:
                         await db.execute("UPDATE user_quests SET progress = ?, is_completed = 1 WHERE id = ?", (target, q_id))
                     else:
                         await db.execute("UPDATE user_quests SET progress = ? WHERE id = ?", (new_progress, q_id))
-            
+
             await db.commit()
 
         await interaction.response.send_message("🎡 **Колесо рулетки крутится...**\n*Делайте ваши ставки, господа!*")
@@ -120,12 +136,12 @@ class Roulette(commands.Cog):
                 fake_color = "🔴"
             else:
                 fake_color = "⚫"
-            
+
             await asyncio.sleep(0.7)
             await msg.edit(content=f"🎡 **Колесо рулетки крутится...**\n**[ {fake_color} {fake_num} {fake_color} ]**")
 
         winning_number = random.randint(0, 36)
-        
+
         if winning_number == 0:
             winning_color = "green"
             color_emoji = "🟢"
@@ -141,7 +157,7 @@ class Roulette(commands.Cog):
 
         await asyncio.sleep(0.7)
         await msg.edit(content=f"🎡 **Колесо остановилось!**\n**[ {color_emoji} {winning_number} {color_emoji} ]**")
-        
+
         await asyncio.sleep(1.5)
 
         is_win = False
@@ -184,6 +200,7 @@ class Roulette(commands.Cog):
         embed.set_footer(text=f"Ваш баланс: {new_balance:,} {display_symbol}")
 
         await msg.edit(content=None, embed=embed)
+
 
 async def setup(bot):
     await bot.add_cog(Roulette(bot))
