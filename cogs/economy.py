@@ -29,6 +29,9 @@ VOICE_REWARD_INTERVAL = 600
 VICTIM_ID = 743045383764049962
 PARASITE_ROLE_ID = 1575191283243425962
 
+BEGGAR_MAX_DEBT = 1_000_000
+BEGGAR_GOLDEN_CHANCE = 0.5  # 0.5% при КД 60 сек
+
 
 class Economy(commands.Cog):
     def __init__(self, bot):
@@ -81,7 +84,7 @@ class Economy(commands.Cog):
             ) as cursor:
                 row = await cursor.fetchone()
                 if not row:
-                    await db.execute("INSERT OR IGNORE INTO users (user_id, balance) VALUES (?, 0)", (user_id,))
+                    await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (user_id,))
                     await db.commit()
                     return 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
                 return (
@@ -169,7 +172,7 @@ class Economy(commands.Cog):
             async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
                 async with db.execute("SELECT 1 FROM users WHERE user_id = ?", (after.id,)) as cursor:
                     if not await cursor.fetchone():
-                        await db.execute("INSERT INTO users (user_id, balance) VALUES (?, 0)", (after.id,))
+                        await db.execute("INSERT INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (after.id,))
                 await db.execute("UPDATE users SET has_parasite_role_ever = 1 WHERE user_id = ?", (after.id,))
                 await db.commit()
 
@@ -366,23 +369,67 @@ class Economy(commands.Cog):
             return
 
         if beggar_role:
-            reward = base_reward
+            is_golden_beggar = random.uniform(0, 100) <= BEGGAR_GOLDEN_CHANCE
+            golden_mult = random.randint(5, 10) if is_golden_beggar else 1
+            reward = base_reward * golden_mult
+
             async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
-                await db.execute("UPDATE users SET balance = balance + ?, last_work = ? WHERE user_id = ?", (reward, now, interaction.user.id))
+                await db.execute("BEGIN IMMEDIATE")
+                async with db.execute(
+                    "SELECT COALESCE(balance, 0), COALESCE(bank_balance, 0) FROM users WHERE user_id = ?",
+                    (interaction.user.id,)
+                ) as cursor:
+                    u_row = await cursor.fetchone()
+                    cur_balance, cur_bank = (u_row[0], u_row[1]) if u_row else (0, 0)
+
+                # Ускоренное гашение минуса в банке: при золотой смене 75% идёт в банк, при обычной — 50%
+                repaid_amount = 0
+                if cur_bank < 0 and reward > 0:
+                    debt = abs(cur_bank)
+                    share = 0.75 if is_golden_beggar else 0.50
+                    repaid_amount = min(debt, max(1, int(reward * share)))
+
+                pocket_gain = reward - repaid_amount
+                new_balance = cur_balance + pocket_gain
+                new_bank = cur_bank + repaid_amount
+
+                await db.execute(
+                    "UPDATE users SET balance = ?, bank_balance = ?, last_work = ? WHERE user_id = ?",
+                    (new_balance, new_bank, now, interaction.user.id)
+                )
                 await db.commit()
-                async with db.execute("SELECT balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
-                    new_balance = (await cursor.fetchone())[0]
 
             is_quest_done = await self.update_quest_progress(interaction.user.id, "work")
             await self.update_quest_progress(interaction.user.id, "earn", amount=reward)
 
-            embed = discord.Embed(
-                title="🥺 Подаяние",
-                description=f"Вы {job} {emoji} и получили **{reward:,}** {settings['symbol']}.\n\n"
-                            f"💰 Ваш баланс: **{new_balance:,}** {settings['symbol']}",
-                color=discord.Color.dark_grey()
-            )
-            embed.set_footer(text="Роль Нищий: кулдаун 1 минута.")
+            if is_golden_beggar:
+                desc = (
+                    f"Императоры заметили вашу нищую жизнь и решили вам дать подаяние в размере **{reward:,}** {settings['symbol']} *(x{golden_mult})*!\n\n"
+                    f"💰 Карман: **{new_balance:,}** {settings['symbol']}\n"
+                    f"🏦 Банк: **{new_bank:,}** {settings['symbol']}"
+                )
+                if repaid_amount > 0:
+                    desc += f"\n📉 Погашено долга в банке: **+{repaid_amount:,}** {settings['symbol']}"
+                embed = discord.Embed(
+                    title="👑 Милость Императоров!",
+                    description=desc,
+                    color=discord.Color.gold()
+                )
+            else:
+                desc = (
+                    f"Вы {job} {emoji} и получили **{reward:,}** {settings['symbol']}.\n\n"
+                    f"💰 Карман: **{new_balance:,}** {settings['symbol']}\n"
+                    f"🏦 Банк: **{new_bank:,}** {settings['symbol']}"
+                )
+                if repaid_amount > 0:
+                    desc += f"\n📉 Погашено долга в банке: **+{repaid_amount:,}** {settings['symbol']}"
+                embed = discord.Embed(
+                    title="🥺 Подаяние",
+                    description=desc,
+                    color=discord.Color.dark_grey()
+                )
+
+            embed.set_footer(text="Роль Нищий: кулдаун 1 минута, долг в банке до -1,000,000.")
             await interaction.response.send_message(embed=embed, ephemeral=(is_inv == 1))
 
             if is_quest_done:
@@ -498,7 +545,7 @@ class Economy(commands.Cog):
             async with db.execute("SELECT balance FROM users WHERE user_id = ?", (member.id,)) as cursor:
                 target_row = await cursor.fetchone()
             if not target_row:
-                await db.execute("INSERT INTO users (user_id, balance) VALUES (?, 0)", (member.id,))
+                await db.execute("INSERT INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (member.id,))
 
             await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (amount_to_receive, member.id))
             await db.commit()
