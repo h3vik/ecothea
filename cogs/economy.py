@@ -5,7 +5,10 @@ import aiosqlite
 import time
 import random
 import asyncio
+import io
 from datetime import datetime
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont
 from core.config import DB_PATH, DEFAULT_CURRENCY_SYMBOL
 
 WORK_JOBS = [
@@ -30,7 +33,82 @@ VICTIM_ID = 743045383764049962
 PARASITE_ROLE_ID = 1575191283243425962
 
 BEGGAR_MAX_DEBT = 1_000_000
-BEGGAR_GOLDEN_CHANCE = 0.5  # 0.5% при КД 60 сек
+BEGGAR_GOLDEN_CHANCE = 0.5
+
+SERVER_FUND_TIERS = [
+    {"goal": 50_000, "mult": 133, "hours": 4, "label": "1.33x"},
+    {"goal": 100_000, "mult": 150, "hours": 6, "label": "1.5x"},
+    {"goal": 150_000, "mult": 167, "hours": 8, "label": "1.67x"},
+]
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+ASSETS_DIR = BASE_DIR / "assets"
+
+
+def _emoji_progress_bar(current: int, goal: int, blocks: int = 10, fill_emoji: str = "🟨", empty_emoji: str = "⬜") -> str:
+    safe_goal = max(1, goal)
+    ratio = max(0.0, min(1.0, current / safe_goal))
+    filled = int(round(ratio * blocks))
+    filled = max(0, min(blocks, filled))
+    pct = int(ratio * 100)
+    bar = (fill_emoji * filled) + (empty_emoji * (blocks - filled))
+    return f"{bar} **{pct}%**"
+
+
+def _load_bar_font(size: int, bold: bool = False):
+    fname = "arialbd.ttf" if bold else "arial.ttf"
+    paths = [
+        str(ASSETS_DIR / fname),
+        str(BASE_DIR / fname),
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
+    ]
+    for p in paths:
+        try:
+            return ImageFont.truetype(p, size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
+
+def render_fund_bar(current: int, goal: int, mult_label: str, hours: int, buff_active: bool) -> discord.File:
+    w, h = 860, 170
+    im = Image.new("RGB", (w, h), "#1b1c24")
+    d = ImageDraw.Draw(im)
+
+    d.rounded_rectangle((12, 12, w - 12, h - 12), radius=22, fill="#242532", outline="#3c3f54", width=2)
+
+    safe_goal = max(1, goal)
+    ratio = max(0.0, min(1.0, current / safe_goal))
+    pct = int(ratio * 100)
+
+    title_font = _load_bar_font(26, bold=True)
+    meta_font = _load_bar_font(20, bold=False)
+    pct_font = _load_bar_font(22, bold=True)
+
+    d.text((36, 32), f"Копилка сервера: {current:,} / {goal:,}".replace(",", " "), font=title_font, fill="#f3f4f6", anchor="lt")
+    status_text = f"Буст {mult_label} ({hours}ч) АКТИВЕН" if buff_active else f"Цель: {mult_label} на {hours}ч"
+    status_color = "#fbbf24" if buff_active else "#a5b4fc"
+    d.text((w - 36, 35), status_text, font=meta_font, fill=status_color, anchor="rt")
+
+    bar_x1, bar_y1 = 36, 78
+    bar_x2, bar_y2 = w - 36, 118
+    d.rounded_rectangle((bar_x1, bar_y1, bar_x2, bar_y2), radius=16, fill="#14151c", outline="#323548", width=2)
+
+    fill_w = int((bar_x2 - bar_x1) * ratio)
+    if fill_w > 0:
+        fill_color = "#f59e0b" if buff_active else "#6366f1"
+        d.rounded_rectangle((bar_x1, bar_y1, max(bar_x1 + 24, bar_x1 + fill_w), bar_y2), radius=16, fill=fill_color)
+
+    d.text(((bar_x1 + bar_x2) // 2, (bar_y1 + bar_y2) // 2), f"{pct}%", font=pct_font, fill="#ffffff", anchor="mm")
+
+    rem = max(0, goal - current)
+    d.text((36, 130), f"Осталось собрать: {rem:,}".replace(",", " "), font=meta_font, fill="#9ca3af", anchor="lt")
+
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    buf.seek(0)
+    return discord.File(buf, filename="server_fund.png")
 
 
 class Economy(commands.Cog):
@@ -45,6 +123,58 @@ class Economy(commands.Cog):
         if "donate_boost_mult" not in columns:
             await db.execute("ALTER TABLE users ADD COLUMN donate_boost_mult INTEGER DEFAULT 0")
             await db.commit()
+
+    async def _ensure_server_fund(self, db: aiosqlite.Connection):
+        await db.execute(
+            """CREATE TABLE IF NOT EXISTS server_fund (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                current_amount INTEGER DEFAULT 0,
+                goal_amount INTEGER DEFAULT 100000,
+                bonus_mult INTEGER DEFAULT 150,
+                duration_hours INTEGER DEFAULT 6,
+                mult_label TEXT DEFAULT '1.5x',
+                buff_until REAL DEFAULT 0
+            )"""
+        )
+        async with db.execute("PRAGMA table_info(server_fund)") as cur:
+            cols = [c[1] for c in await cur.fetchall()]
+        if "mult_label" not in cols:
+            await db.execute("ALTER TABLE server_fund ADD COLUMN mult_label TEXT DEFAULT '1.5x'")
+
+        tier = random.choice(SERVER_FUND_TIERS)
+        await db.execute(
+            """INSERT OR IGNORE INTO server_fund
+               (id, current_amount, goal_amount, bonus_mult, duration_hours, mult_label, buff_until)
+               VALUES (1, 0, ?, ?, ?, ?, 0)""",
+            (tier["goal"], tier["mult"], tier["hours"], tier["label"])
+        )
+        await db.commit()
+
+    async def get_server_fund(self):
+        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+            await self._ensure_server_fund(db)
+            async with db.execute(
+                """SELECT current_amount, goal_amount, bonus_mult, duration_hours, mult_label, buff_until
+                   FROM server_fund WHERE id = 1"""
+            ) as cursor:
+                row = await cursor.fetchone()
+                if row:
+                    return {
+                        "current": row[0] or 0,
+                        "goal": row[1] or 100_000,
+                        "mult": row[2] or 150,
+                        "hours": row[3] or 6,
+                        "label": row[4] or f"{(row[2] or 150)/100:g}x",
+                        "buff_until": float(row[5] or 0),
+                    }
+                return {
+                    "current": 0,
+                    "goal": 100_000,
+                    "mult": 150,
+                    "hours": 6,
+                    "label": "1.5x",
+                    "buff_until": 0.0,
+                }
 
     async def get_settings(self):
         async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
@@ -111,11 +241,18 @@ class Economy(commands.Cog):
                     if row and row[0]:
                         role_mult = row[0]
 
-        if time.time() < (boost_until or 0):
-            active_boost = personal_boost_mult if personal_boost_mult and personal_boost_mult > 0 else boost_mult
-            return role_mult + (active_boost - 100)
+        now = time.time()
+        total_mult = role_mult
 
-        return role_mult
+        if now < (boost_until or 0):
+            active_boost = personal_boost_mult if personal_boost_mult and personal_boost_mult > 0 else boost_mult
+            total_mult += (active_boost - 100)
+
+        fund = await self.get_server_fund()
+        if now < fund["buff_until"]:
+            total_mult += (fund["mult"] - 100)
+
+        return total_mult
 
     async def update_quest_progress(self, user_id, quest_type, amount=1):
         if quest_type == "earn" and amount <= 0:
@@ -382,7 +519,6 @@ class Economy(commands.Cog):
                     u_row = await cursor.fetchone()
                     cur_balance, cur_bank = (u_row[0], u_row[1]) if u_row else (0, 0)
 
-                # Ускоренное гашение минуса в банке: при золотой смене 75% идёт в банк, при обычной — 50%
                 repaid_amount = 0
                 if cur_bank < 0 and reward > 0:
                     debt = abs(cur_bank)
@@ -553,7 +689,7 @@ class Economy(commands.Cog):
         embed = discord.Embed(title="💸 Перевод выполнен!", description=f"Вы перевели **{transfer_amount:,}** {symbol} игроку {member.mention}.\nКомиссия: **{commission:,}** {symbol}\nПолучатель получил: **{amount_to_receive:,}** {symbol}", color=discord.Color.green())
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="donate", description="Пожертвовать деньги (дает бафф к наградам)")
+    @app_commands.command(name="donate", description="Пожертвовать деньги (личный бафф + вклад в копилку сервера)")
     @app_commands.describe(amount="Сколько монет пожертвовать? (напиши 'all' для всего баланса)")
     async def donate(self, interaction: discord.Interaction, amount: str):
         settings = await self.get_settings()
@@ -602,8 +738,17 @@ class Economy(commands.Cog):
         boost_dur = settings['boost_dur'] * 3600
         new_boost_until = now + boost_dur
 
+        fund_triggered = False
+        fund_cycles_completed = 0
+        completed_label = "1.5x"
+        completed_hours = 6
+        completed_goal = 100_000
+
         async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
             await self._ensure_donate_boost_column(db)
+            await self._ensure_server_fund(db)
+            await db.execute("BEGIN IMMEDIATE")
+
             await db.execute(
                 """UPDATE users
                    SET balance = balance - ?,
@@ -614,20 +759,90 @@ class Economy(commands.Cog):
                    WHERE user_id = ?""",
                 (donate_amount, donate_amount, new_boost_until, final_multiplier, now, interaction.user.id)
             )
+
+            async with db.execute(
+                """SELECT current_amount, goal_amount, bonus_mult, duration_hours, mult_label, buff_until
+                   FROM server_fund WHERE id = 1"""
+            ) as f_cursor:
+                f_row = await f_cursor.fetchone()
+                cur_fund, goal_fund, bonus_mult, dur_hours, cur_label, cur_buff_until = (
+                    f_row[0] or 0,
+                    f_row[1] or 100_000,
+                    f_row[2] or 150,
+                    f_row[3] or 6,
+                    f_row[4] or "1.5x",
+                    float(f_row[5] or 0),
+                )
+
+            total_in_fund = cur_fund + donate_amount
+            new_buff_until = cur_buff_until
+            out_goal = goal_fund
+            out_mult = bonus_mult
+            out_hours = dur_hours
+            out_label = cur_label
+
+            if goal_fund > 0 and total_in_fund >= goal_fund:
+                fund_cycles_completed = total_in_fund // goal_fund
+                rem_fund = total_in_fund % goal_fund
+                fund_triggered = True
+                completed_label = cur_label
+                completed_hours = dur_hours
+                completed_goal = goal_fund
+
+                base_time = max(now, cur_buff_until)
+                new_buff_until = base_time + (fund_cycles_completed * dur_hours * 3600)
+
+                next_tier = random.choice(SERVER_FUND_TIERS)
+                out_goal = next_tier["goal"]
+                out_mult = next_tier["mult"]
+                out_hours = next_tier["hours"]
+                out_label = next_tier["label"]
+                if rem_fund >= out_goal:
+                    rem_fund = out_goal - 1
+            else:
+                rem_fund = total_in_fund
+
+            await db.execute(
+                """UPDATE server_fund
+                   SET current_amount = ?, goal_amount = ?, bonus_mult = ?, duration_hours = ?, mult_label = ?, buff_until = ?
+                   WHERE id = 1""",
+                (rem_fund, out_goal, out_mult, out_hours, out_label, new_buff_until)
+            )
+
             await db.commit()
 
         is_quest_done = await self.update_quest_progress(interaction.user.id, "donate", amount=donate_amount)
+        emoji_bar = _emoji_progress_bar(rem_fund, out_goal)
 
         embed = discord.Embed(
             title="❤️ Благодарим за поддержку!",
             description=f"Вы пожертвовали **{donate_amount:,}** {symbol} в фонд Алатеи.\n\n"
                         f"Вы получили **Благословение Алатеи**!\n"
                         f"Множитель наград: **x{final_multiplier/100}**\n"
-                        f"Длительность: **{settings['boost_dur']} часов**.",
+                        f"Длительность: **{settings['boost_dur']} часов**.\n\n"
+                        f"🏦 Копилка сервера: **{rem_fund:,} / {out_goal:,}** {symbol} *(цель: {out_label} на {out_hours}ч)*\n"
+                        f"{emoji_bar}",
             color=discord.Color.magenta()
         )
 
         await interaction.response.send_message(embed=embed, ephemeral=(is_inv == 1))
+
+        if fund_triggered and interaction.channel:
+            total_added_hours = fund_cycles_completed * completed_hours
+            next_bar = _emoji_progress_bar(rem_fund, out_goal)
+            announce_embed = discord.Embed(
+                title="🔥 Серверная копилка наполнена!",
+                description=f"{interaction.user.mention} закрыл цель копилки сервера (**{completed_goal:,}** {symbol})!\n\n"
+                            f"Весь сервер получает бонус **{completed_label}** на **{total_added_hours}ч**!\n"
+                            f"Новая цель: **{out_goal:,}** {symbol} за **{out_label}** на **{out_hours}ч**\n"
+                            f"В копилке: **{rem_fund:,} / {out_goal:,}** {symbol}\n"
+                            f"{next_bar}",
+                color=discord.Color.gold()
+            )
+            try:
+                await interaction.channel.send(embed=announce_embed)
+            except Exception:
+                pass
 
         if is_quest_done:
             quest_embed = discord.Embed(
@@ -636,6 +851,38 @@ class Economy(commands.Cog):
                 color=discord.Color.gold()
             )
             await interaction.followup.send(embed=quest_embed, ephemeral=True)
+
+    @app_commands.command(name="fund", description="Посмотреть прогресс общей копилки сервера")
+    async def fund(self, interaction: discord.Interaction):
+        settings = await self.get_settings()
+        fund = await self.get_server_fund()
+        symbol = settings["symbol"]
+        now = time.time()
+        buff_active = now < fund["buff_until"]
+
+        if buff_active:
+            rem_sec = int(fund["buff_until"] - now)
+            buff_status = f"Активен (**{fund['label']}**), осталось **{rem_sec // 3600}ч {(rem_sec % 3600) // 60}м**"
+        else:
+            buff_status = "Не активен"
+
+        bar_file = render_fund_bar(
+            current=fund["current"],
+            goal=fund["goal"],
+            mult_label=fund["label"],
+            hours=fund["hours"],
+            buff_active=buff_active,
+        )
+
+        embed = discord.Embed(
+            title="🏦 Копилка сервера",
+            description=f"Накоплено: **{fund['current']:,} / {fund['goal']:,}** {symbol}\n"
+                        f"Награда за закрытие: **{fund['label']}** на **{fund['hours']}ч** для всех\n"
+                        f"Статус баффа: {buff_status}",
+            color=discord.Color.gold()
+        )
+        embed.set_image(url="attachment://server_fund.png")
+        await interaction.response.send_message(embed=embed, file=bar_file)
 
     @app_commands.command(name="top_donate", description="Топ игроков, пожертвовавших больше всего")
     async def top_donate(self, interaction: discord.Interaction):
