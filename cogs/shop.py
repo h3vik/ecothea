@@ -3,6 +3,7 @@ from discord.ext import commands
 from discord import app_commands
 import aiosqlite
 import time
+import uuid
 from datetime import datetime
 from core.config import DB_PATH
 
@@ -20,6 +21,23 @@ def _is_beggar_member(member: discord.abc.User | None, item_name: str = "") -> b
     if isinstance(member, discord.Member):
         return any("Нищий" in r.name for r in member.roles)
     return False
+
+
+def _normalize_button_emoji(symbol: str | None):
+    if not symbol:
+        return None
+    s = symbol.strip()
+    if s.startswith("<") and s.endswith(">"):
+        try:
+            return discord.PartialEmoji.from_str(s)
+        except Exception:
+            return None
+    if ":" in s and not s.startswith("<"):
+        parts = s.strip(":").split(":")
+        if len(parts) == 2 and parts[1].isdigit():
+            return discord.PartialEmoji(name=parts[0], id=int(parts[1]))
+        return None
+    return s
 
 
 async def _ensure_shop_owner(interaction: discord.Interaction, owner_id: int | None) -> bool:
@@ -326,13 +344,14 @@ class ItemBuyButton(discord.ui.Button):
 
         is_disabled = is_expired or is_out_of_stock or (not can_afford)
         style = discord.ButtonStyle.secondary if is_disabled else discord.ButtonStyle.success
+        btn_emoji = _normalize_button_emoji(symbol)
 
         super().__init__(
             style=style,
-            label=f"{price:,}",
-            emoji=symbol,
+            label=f"{p:,}",
+            emoji=btn_emoji,
             disabled=is_disabled,
-            custom_id=f"shop_buy_{item_id}_{owner_id or 'any'}"
+            custom_id=f"shop_buy_{item_id}_{owner_id or 'any'}_{uuid.uuid4().hex[:8]}"
         )
         self.item_data = (item_id, name, price, role_id, add_balance, message)
         self.symbol = symbol
@@ -418,11 +437,9 @@ class ItemBuyButton(discord.ui.Button):
                     pass
 
             if "Нищий" in name:
-                # Долг -1,000,000 уходит в банк (bank_balance), карман не уходит в минус
                 new_balance = max(0, balance - price + (add_balance or 0))
                 new_bank = bank_balance - BEGGAR_MAX_DEBT
             elif is_beggar:
-                # Остаток покупки сверх кармана уходит в минус в bank_balance (до -1,000,000)
                 if balance >= price:
                     new_balance = balance - price + (add_balance or 0)
                     new_bank = bank_balance
@@ -439,20 +456,15 @@ class ItemBuyButton(discord.ui.Button):
                 (new_balance, new_bank, interaction.user.id)
             )
 
+            new_stock = self.stock
             if self.stock is not None:
-                await db.execute("UPDATE shop_items SET stock = stock - 1 WHERE id = ?", (item_id,))
+                new_stock = max(0, self.stock - 1)
+                await db.execute("UPDATE shop_items SET stock = ? WHERE id = ?", (new_stock, item_id))
 
             if not role_id:
                 await db.execute("INSERT INTO inventory (user_id, item_id) VALUES (?, ?)", (interaction.user.id, item_id))
 
             await db.commit()
-
-        if hasattr(self.view, "user_balance"):
-            self.view.user_balance = new_balance
-        if hasattr(self.view, "bank_balance"):
-            self.view.bank_balance = new_bank
-        if hasattr(self.view, "build_ui"):
-            self.view.build_ui()
 
         embed = discord.Embed(
             title="✅ Успешная покупка!",
@@ -476,7 +488,28 @@ class ItemBuyButton(discord.ui.Button):
         embed.add_field(name="Карман", value=f"**{new_balance:,}** {self.symbol}", inline=True)
         embed.add_field(name="Банк", value=f"**{new_bank:,}** {self.symbol}", inline=True)
 
-        await interaction.response.edit_message(view=self.view)
+        updated_items = []
+        for it in getattr(self.view, "items", []):
+            if it[0] == item_id:
+                updated_items.append((it[0], it[1], it[2], it[3], it[4], it[5], new_stock, it[7]))
+            else:
+                updated_items.append(it)
+
+        refreshed_view = StoreView(
+            updated_items or getattr(self.view, "items", []),
+            self.symbol,
+            user_balance=new_balance,
+            bank_balance=new_bank,
+            is_beggar=(is_beggar or ("Нищий" in name)),
+            owner_id=owner_id,
+            page=getattr(self.view, "page", 0),
+            per_page=getattr(self.view, "per_page", 5),
+        )
+
+        try:
+            await interaction.response.edit_message(view=refreshed_view)
+        except discord.HTTPException:
+            pass
         await interaction.followup.send(embed=embed, ephemeral=True)
 
 
@@ -486,7 +519,7 @@ class ItemBuyButton(discord.ui.Button):
 class StoreView(discord.ui.LayoutView):
     def __init__(self, items, symbol, user_balance=0, bank_balance=0, is_beggar=False, owner_id=None, page=0, per_page=5):
         super().__init__(timeout=180)
-        self.items = items
+        self.items = list(items)
         self.symbol = symbol
         self.user_balance = user_balance
         self.bank_balance = bank_balance
@@ -494,7 +527,8 @@ class StoreView(discord.ui.LayoutView):
         self.owner_id = owner_id
         self.page = page
         self.per_page = per_page
-        self.max_pages = max(1, (len(items) + per_page - 1) // per_page)
+        self.max_pages = max(1, (len(self.items) + per_page - 1) // per_page)
+        self.page = min(max(0, self.page), self.max_pages - 1)
 
         self.build_ui()
 
@@ -579,14 +613,14 @@ class StoreView(discord.ui.LayoutView):
     async def prev_page(self, interaction: discord.Interaction):
         if not await _ensure_shop_owner(interaction, self.owner_id):
             return
-        self.page -= 1
+        self.page = max(0, self.page - 1)
         self.build_ui()
         await interaction.response.edit_message(view=self)
 
     async def next_page(self, interaction: discord.Interaction):
         if not await _ensure_shop_owner(interaction, self.owner_id):
             return
-        self.page += 1
+        self.page = min(self.max_pages - 1, self.page + 1)
         self.build_ui()
         await interaction.response.edit_message(view=self)
 
