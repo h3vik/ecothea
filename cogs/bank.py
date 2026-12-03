@@ -26,8 +26,8 @@ class BankModal(discord.ui.Modal):
         self.user_id = user_id
         self.symbol = symbol
 
-        # В плейсхолдерах Discord не работает кастомный эмодзи, поэтому используем стандартный
         display_symbol = "🪙" if ":" in symbol else symbol
+        available_withdraw = max(0, bank_balance or 0)
 
         if action == "deposit":
             self.amount_input = discord.ui.TextInput(
@@ -35,14 +35,14 @@ class BankModal(discord.ui.Modal):
                 placeholder=f"Доступно: {current_balance:,} {display_symbol}",
                 max_length=10
             )
-            self.max_amount = current_balance
+            self.max_amount = max(0, current_balance or 0)
         else:
             self.amount_input = discord.ui.TextInput(
                 label="Сколько снять из банка?",
-                placeholder=f"В банке: {bank_balance:,} {display_symbol}",
+                placeholder=f"Доступно к снятию: {available_withdraw:,} {display_symbol}",
                 max_length=10
             )
-            self.max_amount = bank_balance
+            self.max_amount = available_withdraw
 
         self.add_item(self.amount_input)
 
@@ -100,9 +100,18 @@ class BankModal(discord.ui.Modal):
                             pass
                         return
 
-                    msg = f"✅ Вы положили **{amount:,}** {self.symbol} в банк."
+                    async with db.execute(
+                        "SELECT COALESCE(bank_balance, 0) FROM users WHERE user_id = ?",
+                        (self.user_id,)
+                    ) as b_cur:
+                        b_row = await b_cur.fetchone()
+                        new_bank = b_row[0] if b_row else 0
 
-                    # ОБНОВЛЯЕМ КВЕСТ "БОГАЧ"
+                    if new_bank < 0:
+                        msg = f"✅ Вы внесли **{amount:,}** {self.symbol} в счёт погашения долга в банке. Текущий баланс банка: **{new_bank:,}** {self.symbol}."
+                    else:
+                        msg = f"✅ Вы положили **{amount:,}** {self.symbol} в банк."
+
                     today = datetime.now().strftime("%Y-%m-%d")
                     async with db.execute(
                         "SELECT id, progress, target, is_completed FROM user_quests WHERE user_id = ? AND quest_type = 'bank' AND last_reset = ?",
@@ -185,7 +194,7 @@ class BankView(discord.ui.View):
         except discord.NotFound:
             pass
 
-    @discord.ui.button(label="Снять из банка", style=discord.ButtonStyle.danger, emoji="📤", row=0)
+    @discord.ui.button(label="Снять из банка", style=discord.ButtonStyle.danger, emoji="📤", row=0, disabled=(False))
     async def withdraw(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await _ensure_bank_owner(interaction, self.owner_id):
             return
@@ -233,9 +242,15 @@ class Bank(commands.Cog):
         )
         embed.add_field(name="💵 Наличные (Карман)", value=f"**{balance:,}** {symbol}", inline=True)
         embed.add_field(name="🏦 В банке", value=f"**{bank_balance:,}** {symbol}", inline=True)
+        if bank_balance < 0:
+            embed.add_field(name="📉 Долг в банке", value=f"**{abs(bank_balance):,}** {symbol} *(погашается при пополнении банка и с `/work`)*", inline=False)
         embed.set_footer(text="Нажмите на кнопку ниже, чтобы перевести деньги. Можно ввести 'all'.")
 
         view = BankView(interaction.user.id, balance, bank_balance, symbol, owner_id=interaction.user.id)
+        if bank_balance <= 0:
+            for item in view.children:
+                if isinstance(item, discord.ui.Button) and item.custom_id != "deposit" and item.label == "Снять из банка":
+                    item.disabled = True
         try:
             await interaction.followup.send(embed=embed, view=view, ephemeral=True)
         except discord.NotFound:
