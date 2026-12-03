@@ -27,6 +27,12 @@ WIN_LINES = [
 ]
 
 
+def _has_beggar_role(member: discord.abc.User | None) -> bool:
+    if isinstance(member, discord.Member):
+        return any("Нищий" in r.name for r in member.roles)
+    return False
+
+
 def font(size, bold=False):
     font_name = "arialbd.ttf" if bold else "arial.ttf"
     candidates = [
@@ -221,11 +227,9 @@ def choose_bot_move(board, random_chance=0.10):
     if not empty_cells:
         return None
 
-    # 10% шанс на случайный ход
     if random.random() < random_chance:
         return random.choice(empty_cells)
 
-    # 90% шанс на оптимальный ход по Minimax
     best_score = -100
     best_moves = []
 
@@ -381,6 +385,13 @@ class Games(commands.Cog):
     @app_commands.command(name="tictactoe", description="Сыграть в крестики-нолики против бота")
     @app_commands.describe(bet="Сколько монет поставить?")
     async def tictactoe(self, interaction: discord.Interaction, bet: int):
+        if _has_beggar_role(interaction.user):
+            await interaction.response.send_message(
+                "❌ Роли **Нищий** запрещено играть в казино и ставки — сначала расплатитесь с долгами через `/work`!",
+                ephemeral=True
+            )
+            return
+
         if bet <= 0:
             await interaction.response.send_message("❌ Ставка должна быть больше нуля!", ephemeral=True)
             return
