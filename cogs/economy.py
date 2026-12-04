@@ -840,8 +840,10 @@ class Economy(commands.Cog):
         emoji_bar = _emoji_progress_bar(rem_fund, out_goal)
 
         if is_beggar:
+            boost_increase = max(0.0, BEGGAR_DONATE_GOLDEN_CHANCE - BEGGAR_GOLDEN_CHANCE)
             boost_block = (
-                f"Множитель наград для роли **Нищий** не выдаётся, но вы получили шанс золотых смен **{BEGGAR_DONATE_GOLDEN_CHANCE:g}%**!\n"
+                f"Множитель наград для роли **Нищий** не выдаётся.\n"
+                f"Шанс на золотую смену повышен на **+{boost_increase:g}%** (итого **{BEGGAR_DONATE_GOLDEN_CHANCE:g}%** вместо {BEGGAR_GOLDEN_CHANCE:g}%).\n"
                 f"Длительность: **{BEGGAR_DONATE_BOOST_HOURS} часов**."
             )
         else:
@@ -886,6 +888,26 @@ class Economy(commands.Cog):
                 color=discord.Color.gold()
             )
             await interaction.followup.send(embed=quest_embed, ephemeral=True)
+
+    @app_commands.command(name="reset_donate_cd", description="Сбросить кулдаун пожертвований (/donate)")
+    @app_commands.describe(member="Игрок, которому нужно сбросить КД доната (по умолчанию — вы)")
+    async def reset_donate_cd(self, interaction: discord.Interaction, member: discord.Member | None = None):
+        if not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("❌ Эта команда доступна только администраторам.", ephemeral=True)
+            return
+
+        target = member or interaction.user
+
+        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+            await self._ensure_donate_boost_column(db)
+            await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (target.id,))
+            await db.execute("UPDATE users SET last_donate = 0 WHERE user_id = ?", (target.id,))
+            await db.commit()
+
+        await interaction.response.send_message(
+            f"✅ Кулдаун `/donate` для {target.mention} сброшен.",
+            ephemeral=True
+        )
 
     @app_commands.command(name="fund", description="Посмотреть прогресс общей копилки сервера")
     async def fund(self, interaction: discord.Interaction):
