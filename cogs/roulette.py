@@ -73,12 +73,12 @@ class Roulette(commands.Cog):
                 await interaction.followup.send(f"❌ Максимальная ставка — **{actual_max_bet:,}** {symbol}.", ephemeral=True)
                 return
 
-            async with db.execute("SELECT last_bj_date, bj_plays_today FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
+            async with db.execute("SELECT last_roulette_date, roulette_plays_today FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
                 u_row = await cursor.fetchone()
                 last_date, plays_today = u_row if u_row else ("", 0)
 
             if last_date != today_str:
-                await db.execute("UPDATE users SET last_bj_date = ?, bj_plays_today = 0 WHERE user_id = ?", (today_str, interaction.user.id))
+                await db.execute("UPDATE users SET last_roulette_date = ?, roulette_plays_today = 0 WHERE user_id = ?", (today_str, interaction.user.id))
                 plays_today = 0
 
             if plays_today >= actual_limit:
@@ -98,7 +98,7 @@ class Roulette(commands.Cog):
                 await interaction.followup.send(f"❌ Недостаточно средств! Ваш баланс: {balance:,} {symbol}", ephemeral=True)
                 return
 
-            await db.execute("UPDATE users SET balance = balance - ?, bj_plays_today = bj_plays_today + 1 WHERE user_id = ?", (bet, interaction.user.id))
+            await db.execute("UPDATE users SET balance = balance - ?, roulette_plays_today = roulette_plays_today + 1 WHERE user_id = ?", (bet, interaction.user.id))
 
             now = datetime.now()
             today = now.strftime("%Y-%m-%d")
