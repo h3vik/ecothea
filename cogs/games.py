@@ -1,4 +1,5 @@
 import discord
+import logging
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
@@ -11,6 +12,8 @@ from PIL import Image, ImageDraw, ImageFont
 from core.config import DB_PATH
 
 LUDIK_ROLE_ID = 1575241609019265186
+
+log = logging.getLogger(__name__)
 
 W, H = 1536, 1024
 BASE = Path(__file__).resolve().parent.parent
@@ -298,7 +301,7 @@ class TicTacToeButton(discord.ui.Button):
 
 class TicTacToeView(discord.ui.View):
     def __init__(self, bot, bet, player, guild):
-        super().__init__(timeout=120.0)
+        super().__init__(timeout=600.0)
         self.bot = bot
         self.bet = bet
         self.player = player
@@ -366,6 +369,34 @@ class TicTacToeView(discord.ui.View):
         else:
             await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
         self.stop()
+
+    async def on_timeout(self):
+        if self.finished:
+            return
+
+        self.finished = True
+        for child in self.children:
+            child.disabled = True
+
+        try:
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute(
+                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    (self.bet, self.player.id)
+                )
+                await db.commit()
+        except Exception:
+            log.exception("Не удалось вернуть ставку после тайм-аута крестиков-ноликов")
+            return
+
+        if self.message:
+            try:
+                await self.message.edit(
+                    content="⌛ Игра отменена из-за бездействия. Ставка возвращена.",
+                    view=self
+                )
+            except discord.HTTPException:
+                log.exception("Не удалось обновить сообщение после тайм-аута крестиков-ноликов")
 
 
 class Games(commands.Cog):
