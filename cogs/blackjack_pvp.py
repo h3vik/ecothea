@@ -4,12 +4,15 @@ from discord import app_commands
 import aiosqlite
 import random
 import io
+import logging
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from datetime import datetime
 from core.config import DB_PATH
 
 LUDIK_ROLE_ID = 1575241609019265186
+
+log = logging.getLogger(__name__)
 
 W, H = 1536, 1024
 BASE = Path(__file__).resolve().parent.parent
@@ -180,7 +183,8 @@ class BlackjackPvPView(discord.ui.View):
         self, bot, bet, p1, p2, p1_hand, p2_hand, deck, guild,
         p1_avatar_bytes: bytes | None = None, p2_avatar_bytes: bytes | None = None
     ):
-        super().__init__(timeout=120.0)
+        # Даём игрокам больше времени на ход; при бездействии ставки возвращаются.
+        super().__init__(timeout=600.0)
         self.bot = bot
         self.bet = bet
         self.p1 = p1
@@ -196,6 +200,7 @@ class BlackjackPvPView(discord.ui.View):
         self.p2_done = False
         self.message = None
         self.busy = False
+        self.finished = False
 
     def _build_file(self, status: str, turn_id: int | None) -> discord.File:
         return render_pvp_blackjack_image(
@@ -231,6 +236,11 @@ class BlackjackPvPView(discord.ui.View):
         await self._apply_board_update(interaction, embed, file)
 
     async def end_game(self, interaction=None, message=None):
+        # Защита от повторного завершения и двойной выплаты.
+        if self.finished:
+            return
+        self.finished = True
+
         if message and not self.message:
             self.message = message
 
@@ -315,6 +325,10 @@ class BlackjackPvPView(discord.ui.View):
         self.stop()
 
     async def handle_action(self, interaction, action):
+        if self.finished:
+            await interaction.response.send_message("⌛ Эта партия уже завершена.", ephemeral=True)
+            return
+
         if interaction.user.id not in (self.p1.id, self.p2.id):
             await interaction.response.send_message("❌ Вы не участвуете в этой дуэли!", ephemeral=True)
             return
@@ -379,7 +393,41 @@ class BlackjackPvPView(discord.ui.View):
         finally:
             self.busy = False
 
-    @discord.ui.button(label="Взять", style=discord.ButtonStyle.success, emoji="🃏")
+    async def on_timeout(self):
+        # Ставки уже списаны при принятии вызова, поэтому при незавершённой
+        # партии возвращаем каждому его первоначальную ставку.
+        if self.finished:
+            return
+        self.finished = True
+
+        try:
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute(
+                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    (self.bet, self.p1.id)
+                )
+                await db.execute(
+                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    (self.bet, self.p2.id)
+                )
+                await db.commit()
+        except Exception:
+            log.exception("Не удалось вернуть ставки после тайм-аута PvP-блэкджека")
+            return
+
+        for child in self.children:
+            child.disabled = True
+
+        if self.message:
+            try:
+                await self.message.edit(
+                    content="⌛ Партия отменена из-за бездействия. Обе ставки возвращены игрокам.",
+                    view=self
+                )
+            except discord.HTTPException:
+                log.exception("Не удалось обновить сообщение после тайм-аута PvP-блэкджека")
+
+    @discord.ui.button(label="Взять", style=discord.ui.ButtonStyle.success, emoji="🃏")
     async def hit(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.handle_action(interaction, "hit")
 
