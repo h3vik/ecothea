@@ -4,7 +4,7 @@ from discord import app_commands
 import aiosqlite
 from core.config import DB_PATH
 
-# --- МОДАЛКИ ---
+
 class BlackjackSettingsModal(discord.ui.Modal, title="Настройки Соло Блэкджека"):
     def __init__(self, min_bet, max_bet, daily_limit):
         super().__init__()
@@ -32,12 +32,13 @@ class BlackjackSettingsModal(discord.ui.Modal, title="Настройки Сол�
             await db.commit()
         await interaction.response.send_message(f"✅ Настройки Соло Блэкджека сохранены!\nМин: {min_b:,}, Макс: {max_b:,}, Лимит: {limit} игр.", ephemeral=True)
 
+
 class TicTacToeSettingsModal(discord.ui.Modal, title="Настройки Соло Крестиков"):
     def __init__(self, min_bet, max_bet, daily_limit):
         super().__init__()
         self.min_bet_input = discord.ui.TextInput(label="Мин. ставка", default=str(min_bet), max_length=10)
         self.max_bet_input = discord.ui.TextInput(label="Макс. ставка", default=str(max_bet), max_length=10)
-        self.limit_input = discord.ui.TextInput(label="Лимит побед в день", default=str(daily_limit), max_length=3)
+        self.limit_input = discord.ui.TextInput(label="Лимит попыток в день", default=str(daily_limit), max_length=3)
         self.add_item(self.min_bet_input)
         self.add_item(self.max_bet_input)
         self.add_item(self.limit_input)
@@ -57,7 +58,8 @@ class TicTacToeSettingsModal(discord.ui.Modal, title="Настройки Сол�
                 (min_b, max_b, limit)
             )
             await db.commit()
-        await interaction.response.send_message(f"✅ Настройки Соло Крестиков сохранены!\nМин: {min_b:,}, Макс: {max_b:,}, Лимит побед: {limit}.", ephemeral=True)
+        await interaction.response.send_message(f"✅ Настройки Соло Крестиков сохранены!\nМин: {min_b:,}, Макс: {max_b:,}, Лимит попыток: {limit}.", ephemeral=True)
+
 
 class BjPvPSettingsModal(discord.ui.Modal, title="Настройки PvP Блэкджека"):
     def __init__(self, min_bet, max_bet, daily_limit):
@@ -86,12 +88,13 @@ class BjPvPSettingsModal(discord.ui.Modal, title="Настройки PvP Блэ�
             await db.commit()
         await interaction.response.send_message(f"✅ Настройки PvP Блэкджека сохранены!\nМин: {min_b:,}, Макс: {max_b:,}, Лимит: {limit} игр.", ephemeral=True)
 
+
 class TttPvPSettingsModal(discord.ui.Modal, title="Настройки PvP Крестиков"):
     def __init__(self, min_bet, max_bet, daily_limit):
         super().__init__()
         self.min_bet_input = discord.ui.TextInput(label="Мин. ставка PvP", default=str(min_bet), max_length=10)
         self.max_bet_input = discord.ui.TextInput(label="Макс. ставка PvP", default=str(max_bet), max_length=10)
-        self.limit_input = discord.ui.TextInput(label="Лимит побед в день", default=str(daily_limit), max_length=3)
+        self.limit_input = discord.ui.TextInput(label="Лимит игр в день", default=str(daily_limit), max_length=3)
         self.add_item(self.min_bet_input)
         self.add_item(self.max_bet_input)
         self.add_item(self.limit_input)
@@ -112,6 +115,7 @@ class TttPvPSettingsModal(discord.ui.Modal, title="Настройки PvP Кре
             )
             await db.commit()
         await interaction.response.send_message(f"✅ Настройки PvP Крестиков сохранены!\nМин: {min_b:,}, Макс: {max_b:,}, Лимит: {limit}.", ephemeral=True)
+
 
 class RouletteSettingsModal(discord.ui.Modal, title="Настройки Рулетки"):
     def __init__(self, min_bet, max_bet, daily_limit):
@@ -139,6 +143,7 @@ class RouletteSettingsModal(discord.ui.Modal, title="Настройки Руле
             )
             await db.commit()
         await interaction.response.send_message(f"✅ Настройки Рулетки сохранены!\nМин: {min_b:,}, Макс: {max_b:,}, Лимит: {limit} игр.", ephemeral=True)
+
 
 class CoinflipSettingsModal(discord.ui.Modal, title="Настройки Монетки"):
     def __init__(self, min_bet, max_bet, daily_limit):
@@ -178,7 +183,7 @@ class CoinflipSettingsModal(discord.ui.Modal, title="Настройки Моне
             ephemeral=True
         )
 
-# --- ПАНЕЛЬ УПРАВЛЕНИЯ ---
+
 class GameConfigView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=180)
@@ -228,6 +233,7 @@ class GameConfigView(discord.ui.View):
                     return
                 await interaction.response.send_modal(CoinflipSettingsModal(row[0], row[1], row[2]))
 
+
 class GameAdmin(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -241,6 +247,7 @@ class GameAdmin(commands.Cog):
             color=discord.Color.dark_purple()
         )
         await interaction.response.send_message(embed=embed, view=GameConfigView(), ephemeral=True)
+
 
 async def setup(bot):
     await bot.add_cog(GameAdmin(bot))
