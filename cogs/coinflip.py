@@ -19,6 +19,7 @@ W, H = 512, 512
 BASE = Path(__file__).resolve().parent.parent
 COIN_DIR = BASE / "assets"
 FONT_CACHE = {}
+COIN_IMAGE_CACHE = {}
 
 
 def _has_beggar_role(member: discord.abc.User | None) -> bool:
@@ -65,7 +66,12 @@ def safe_text(text: str) -> str:
 def draw_coin_frame(coin_filename, player_name, choice, bet, result_text=None, is_win=False, is_edge=False, scale_x=1.0):
     coin_path = COIN_DIR / coin_filename
     try:
-        coin = Image.open(coin_path).convert("RGBA")
+        cached_coin = COIN_IMAGE_CACHE.get(coin_filename)
+        if cached_coin is None:
+            with Image.open(coin_path) as source:
+                cached_coin = source.convert("RGBA")
+            COIN_IMAGE_CACHE[coin_filename] = cached_coin.copy()
+        coin = cached_coin.copy()
     except Exception as e:
         print(f"{coin_path}: {e}")
         coin = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -97,6 +103,25 @@ def draw_coin_frame(coin_filename, player_name, choice, bet, result_text=None, i
         d.text((W // 2, 435), safe_text(result_text), font=get_font(20, bold=True), fill=color, anchor="mm")
 
     return im
+
+
+def build_coinflip_gif(player_name: str, choice_name: str, bet: int) -> bytes:
+    """Собирает GIF вне основного event loop бота."""
+    frames = []
+    num_frames = 100
+    fps = 10
+
+    for i in range(num_frames):
+        temp_img_name = "coin_eagle.png" if i % 2 == 0 else "coin_tails.png"
+        scale = max(0.2, abs(math.sin(i * math.pi / 2)))
+        img_spin = draw_coin_frame(
+            temp_img_name, player_name, choice_name, bet, scale_x=scale
+        )
+        frames.append(np.array(img_spin))
+
+    gif_buffer = io.BytesIO()
+    iio.imwrite(gif_buffer, frames, extension=".gif", fps=fps, loop=0)
+    return gif_buffer.getvalue()
 
 
 async def advance_casino_quest(db, user_id: int):
@@ -229,22 +254,13 @@ class Coinflip(commands.Cog):
 
         await interaction.response.defer()
 
-        frames = []
-        num_frames = 100
-        fps = 10
-
-        for i in range(num_frames):
-            temp_img_name = "coin_eagle.png" if i % 2 == 0 else "coin_tails.png"
-            scale = abs(math.sin(i * math.pi / 2))
-            if scale < 0.2:
-                scale = 0.2
-
-            img_spin = draw_coin_frame(temp_img_name, interaction.user.display_name, choice_name, bet, scale_x=scale)
-            frames.append(np.array(img_spin))
-
-        gif_buffer = io.BytesIO()
-        iio.imwrite(gif_buffer, frames, extension=".gif", fps=fps, loop=0)
-        gif_buffer.seek(0)
+        gif_bytes = await asyncio.to_thread(
+            build_coinflip_gif,
+            interaction.user.display_name,
+            choice_name,
+            bet
+        )
+        gif_buffer = io.BytesIO(gif_bytes)
 
         if payout > 0:
             async with aiosqlite.connect(DB_PATH) as db:
