@@ -29,7 +29,7 @@ class Roulette(commands.Cog):
     )
     async def roulette(self, interaction: discord.Interaction, bet: int, choice: str):
         if _has_beggar_role(interaction.user):
-            await interaction.followup.send(
+            await interaction.response.send_message(
                 "❌ Роли **Нищий** запрещено играть в казино — сначала расплатитесь с долгами через `/work`!",
                 ephemeral=True
             )
@@ -38,7 +38,7 @@ class Roulette(commands.Cog):
         choice = choice.lower().strip()
 
         if bet <= 0:
-            await interaction.followup.send("❌ Ставка должна быть больше нуля!", ephemeral=True)
+            await interaction.response.send_message("❌ Ставка должна быть больше нуля!", ephemeral=True)
             return
 
         if choice not in ["red", "black", "green"]:
@@ -47,7 +47,7 @@ class Roulette(commands.Cog):
                 if number_choice < 0 or number_choice > 36:
                     raise ValueError
             except ValueError:
-                await interaction.followup.send("❌ Выбери: `red`, `black`, `green` или число от `0` до `36`.", ephemeral=True)
+                await interaction.response.send_message("❌ Выбери: `red`, `black`, `green` или число от `0` до `36`.", ephemeral=True)
                 return
         else:
             number_choice = None
@@ -127,8 +127,7 @@ class Roulette(commands.Cog):
 
             await db.commit()
 
-        await interaction.followup.send("🎡 **Колесо рулетки крутится...**\n*Делайте ваши ставки, господа!*")
-        msg = await interaction.original_response()
+        msg = await interaction.edit_original_response(content="🎡 **Колесо рулетки крутится...**\n*Делайте ваши ставки, господа!*")
 
         for _ in range(5):
             fake_num = random.randint(0, 36)
