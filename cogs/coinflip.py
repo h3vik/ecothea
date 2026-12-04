@@ -165,7 +165,7 @@ class Coinflip(commands.Cog):
     ])
     async def coinflip(self, interaction: discord.Interaction, bet: int, choice: app_commands.Choice[str]):
         if _has_beggar_role(interaction.user):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "❌ Роли **Нищий** запрещено играть в казино — сначала расплатитесь с долгами через `/work`!",
                 ephemeral=True
             )
@@ -175,8 +175,10 @@ class Coinflip(commands.Cog):
         choice_name = choice.name
 
         if bet <= 0:
-            await interaction.response.send_message("❌ Ставка должна быть больше нуля!", ephemeral=True)
+            await interaction.followup.send("❌ Ставка должна быть больше нуля!", ephemeral=True)
             return
+
+        await interaction.response.defer()
 
         async with aiosqlite.connect(DB_PATH) as db:
             today_str = datetime.now().strftime("%Y-%m-%d")
@@ -190,10 +192,10 @@ class Coinflip(commands.Cog):
             actual_max_bet = max_bet * 2 if has_ludik_role else max_bet
 
             if bet < min_bet:
-                await interaction.response.send_message(f"❌ Минимальная ставка — **{min_bet:,}** {symbol}.", ephemeral=True)
+                await interaction.followup.send(f"❌ Минимальная ставка — **{min_bet:,}** {symbol}.", ephemeral=True)
                 return
             if bet > actual_max_bet:
-                await interaction.response.send_message(f"❌ Максимальная ставка — **{actual_max_bet:,}** {symbol}.", ephemeral=True)
+                await interaction.followup.send(f"❌ Максимальная ставка — **{actual_max_bet:,}** {symbol}.", ephemeral=True)
                 return
 
             async with db.execute("SELECT last_coinflip_date, coinflip_plays_today, balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
@@ -211,11 +213,11 @@ class Coinflip(commands.Cog):
                 plays_today = 0
 
             if plays_today >= actual_limit:
-                await interaction.response.send_message(f"❌ Вы достигли дневного лимита в **{actual_limit}** игр в Монетку!", ephemeral=True)
+                await interaction.followup.send(f"❌ Вы достигли дневного лимита в **{actual_limit}** игр в Монетку!", ephemeral=True)
                 return
 
             if balance < bet:
-                await interaction.response.send_message(f"❌ Недостаточно средств! Баланс: {balance:,} {symbol}", ephemeral=True)
+                await interaction.followup.send(f"❌ Недостаточно средств! Баланс: {balance:,} {symbol}", ephemeral=True)
                 return
 
             await db.execute("UPDATE users SET balance = balance - ?, coinflip_plays_today = coinflip_plays_today + 1 WHERE user_id = ?", (bet, interaction.user.id))
@@ -251,8 +253,6 @@ class Coinflip(commands.Cog):
                 is_win = False
                 payout = 0
                 status_text = f"Проигрыш... -{bet:,}"
-
-        await interaction.response.defer()
 
         gif_bytes = await asyncio.to_thread(
             build_coinflip_gif,
