@@ -81,9 +81,8 @@ class BankModal(discord.ui.Modal):
         self.add_item(self.amount_input)
 
     async def on_submit(self, interaction: discord.Interaction):
-        ephemeral_resp = await _is_user_invisible(interaction, self.user_id)
         try:
-            await interaction.response.defer(ephemeral=ephemeral_resp)
+            await interaction.response.defer(ephemeral=True)
         except discord.NotFound:
             return
 
@@ -114,7 +113,7 @@ class BankModal(discord.ui.Modal):
                 try:
                     await interaction.followup.send(
                         "❌ Сумма должна быть положительным числом или словом 'all'!",
-                        ephemeral=ephemeral_resp
+                        ephemeral=True
                     )
                 except discord.NotFound:
                     pass
@@ -124,7 +123,7 @@ class BankModal(discord.ui.Modal):
             try:
                 await interaction.followup.send(
                     "❌ У вас недостаточно средств для этой операции!",
-                    ephemeral=ephemeral_resp
+                    ephemeral=True
                 )
             except discord.NotFound:
                 pass
@@ -145,7 +144,7 @@ class BankModal(discord.ui.Modal):
                         try:
                             await interaction.followup.send(
                                 "❌ Недостаточно наличных средств для пополнения банка!",
-                                ephemeral=ephemeral_resp
+                                ephemeral=True
                             )
                         except discord.NotFound:
                             pass
@@ -196,7 +195,7 @@ class BankModal(discord.ui.Modal):
                         try:
                             await interaction.followup.send(
                                 "❌ Недостаточно средств на банковском счёте для снятия!",
-                                ephemeral=ephemeral_resp
+                                ephemeral=True
                             )
                         except discord.NotFound:
                             pass
@@ -230,7 +229,7 @@ class BankModal(discord.ui.Modal):
                     pass
 
         try:
-            await interaction.followup.send(msg, ephemeral=ephemeral_resp)
+            await interaction.followup.send(msg, ephemeral=True)
         except discord.NotFound:
             pass
 
