@@ -29,7 +29,7 @@ class Roulette(commands.Cog):
     )
     async def roulette(self, interaction: discord.Interaction, bet: int, choice: str):
         if _has_beggar_role(interaction.user):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "❌ Роли **Нищий** запрещено играть в казино — сначала расплатитесь с долгами через `/work`!",
                 ephemeral=True
             )
@@ -38,7 +38,7 @@ class Roulette(commands.Cog):
         choice = choice.lower().strip()
 
         if bet <= 0:
-            await interaction.response.send_message("❌ Ставка должна быть больше нуля!", ephemeral=True)
+            await interaction.followup.send("❌ Ставка должна быть больше нуля!", ephemeral=True)
             return
 
         if choice not in ["red", "black", "green"]:
@@ -47,10 +47,12 @@ class Roulette(commands.Cog):
                 if number_choice < 0 or number_choice > 36:
                     raise ValueError
             except ValueError:
-                await interaction.response.send_message("❌ Выбери: `red`, `black`, `green` или число от `0` до `36`.", ephemeral=True)
+                await interaction.followup.send("❌ Выбери: `red`, `black`, `green` или число от `0` до `36`.", ephemeral=True)
                 return
         else:
             number_choice = None
+
+        await interaction.response.defer()
 
         async with aiosqlite.connect(DB_PATH) as db:
             today_str = datetime.now().strftime("%Y-%m-%d")
@@ -64,11 +66,11 @@ class Roulette(commands.Cog):
             actual_max_bet = max_bet * 2 if has_ludik_role else max_bet
 
             if bet < min_bet:
-                await interaction.response.send_message(f"❌ Минимальная ставка — **{min_bet:,}** {symbol}.", ephemeral=True)
+                await interaction.followup.send(f"❌ Минимальная ставка — **{min_bet:,}** {symbol}.", ephemeral=True)
                 return
 
             if bet > actual_max_bet:
-                await interaction.response.send_message(f"❌ Максимальная ставка — **{actual_max_bet:,}** {symbol}.", ephemeral=True)
+                await interaction.followup.send(f"❌ Максимальная ставка — **{actual_max_bet:,}** {symbol}.", ephemeral=True)
                 return
 
             async with db.execute("SELECT last_bj_date, bj_plays_today FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
@@ -80,7 +82,7 @@ class Roulette(commands.Cog):
                 plays_today = 0
 
             if plays_today >= actual_limit:
-                await interaction.response.send_message(f"❌ Вы достигли дневного лимита в **{actual_limit}** игр в Рулетку!", ephemeral=True)
+                await interaction.followup.send(f"❌ Вы достигли дневного лимита в **{actual_limit}** игр в Рулетку!", ephemeral=True)
                 return
 
             async with db.execute("SELECT balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
@@ -93,7 +95,7 @@ class Roulette(commands.Cog):
                     balance = user_row[0]
 
             if balance < bet:
-                await interaction.response.send_message(f"❌ Недостаточно средств! Ваш баланс: {balance:,} {symbol}", ephemeral=True)
+                await interaction.followup.send(f"❌ Недостаточно средств! Ваш баланс: {balance:,} {symbol}", ephemeral=True)
                 return
 
             await db.execute("UPDATE users SET balance = balance - ?, bj_plays_today = bj_plays_today + 1 WHERE user_id = ?", (bet, interaction.user.id))
@@ -125,7 +127,7 @@ class Roulette(commands.Cog):
 
             await db.commit()
 
-        await interaction.response.send_message("🎡 **Колесо рулетки крутится...**\n*Делайте ваши ставки, господа!*")
+        await interaction.followup.send("🎡 **Колесо рулетки крутится...**\n*Делайте ваши ставки, господа!*")
         msg = await interaction.original_response()
 
         for _ in range(5):
