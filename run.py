@@ -2,6 +2,7 @@ import sys
 import asyncio
 import logging
 from discord.ext import commands
+from discord import app_commands
 import discord
 
 try:
