@@ -30,7 +30,9 @@ async def init_db():
                 last_bj_date TEXT DEFAULT '',
                 ttt_wins_today INTEGER DEFAULT 0,
                 last_ttt_date TEXT DEFAULT '',
-                notify_quests INTEGER DEFAULT 0
+                notify_quests INTEGER DEFAULT 0,
+                roulette_plays_today INTEGER DEFAULT 0,
+                last_roulette_date TEXT DEFAULT ''
             )
         """)
         
@@ -223,6 +225,9 @@ async def init_db():
             # 🚀 МОНЕТКА (СТАТИСТИКА)
             if "coinflip_plays_today" not in columns: await db.execute("ALTER TABLE users ADD COLUMN coinflip_plays_today INTEGER DEFAULT 0")
             if "last_coinflip_date" not in columns: await db.execute("ALTER TABLE users ADD COLUMN last_coinflip_date TEXT DEFAULT ''")
+            # 🚀 РУЛЕТКА (ОТДЕЛЬНЫЙ ДНЕВНОЙ ЛИМИТ)
+            if "roulette_plays_today" not in columns: await db.execute("ALTER TABLE users ADD COLUMN roulette_plays_today INTEGER DEFAULT 0")
+            if "last_roulette_date" not in columns: await db.execute("ALTER TABLE users ADD COLUMN last_roulette_date TEXT DEFAULT ''")
             # 🚀 ОБЩАЯ СТАТИСТИКА ИГР (ЕСЛИ НУЖНО)
             if "total_bj_played" not in columns: await db.execute("ALTER TABLE users ADD COLUMN total_bj_played INTEGER DEFAULT 0")
             if "total_ttt_played" not in columns: await db.execute("ALTER TABLE users ADD COLUMN total_ttt_played INTEGER DEFAULT 0")
