@@ -165,7 +165,7 @@ class Coinflip(commands.Cog):
     ])
     async def coinflip(self, interaction: discord.Interaction, bet: int, choice: app_commands.Choice[str]):
         if _has_beggar_role(interaction.user):
-            await interaction.followup.send(
+            await interaction.response.send_message(
                 "❌ Роли **Нищий** запрещено играть в казино — сначала расплатитесь с долгами через `/work`!",
                 ephemeral=True
             )
@@ -175,7 +175,7 @@ class Coinflip(commands.Cog):
         choice_name = choice.name
 
         if bet <= 0:
-            await interaction.followup.send("❌ Ставка должна быть больше нуля!", ephemeral=True)
+            await interaction.response.send_message("❌ Ставка должна быть больше нуля!", ephemeral=True)
             return
 
         await interaction.response.defer()
