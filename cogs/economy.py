@@ -34,6 +34,8 @@ PARASITE_ROLE_ID = 1575191283243425962
 
 BEGGAR_MAX_DEBT = 1_000_000
 BEGGAR_GOLDEN_CHANCE = 0.5
+BEGGAR_DONATE_GOLDEN_CHANCE = 2.0
+BEGGAR_DONATE_BOOST_HOURS = 6
 
 SERVER_FUND_TIERS = [
     {"goal": 50_000, "mult": 133, "hours": 4, "label": "1.33x"},
@@ -122,7 +124,9 @@ class Economy(commands.Cog):
             columns = [col[1] for col in await cursor.fetchall()]
         if "donate_boost_mult" not in columns:
             await db.execute("ALTER TABLE users ADD COLUMN donate_boost_mult INTEGER DEFAULT 0")
-            await db.commit()
+        if "beggar_golden_boost_until" not in columns:
+            await db.execute("ALTER TABLE users ADD COLUMN beggar_golden_boost_until REAL DEFAULT 0")
+        await db.commit()
 
     async def _ensure_server_fund(self, db: aiosqlite.Connection):
         await db.execute(
@@ -208,7 +212,7 @@ class Economy(commands.Cog):
             async with db.execute(
                 """SELECT balance, bank_balance, last_daily, last_work, donated,
                           last_chat_reward, donate_boost_until, last_donate, is_invisible,
-                          COALESCE(donate_boost_mult, 0)
+                          COALESCE(donate_boost_mult, 0), COALESCE(beggar_golden_boost_until, 0)
                    FROM users WHERE user_id = ?""",
                 (user_id,)
             ) as cursor:
@@ -216,7 +220,7 @@ class Economy(commands.Cog):
                 if not row:
                     await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (user_id,))
                     await db.commit()
-                    return 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                    return 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0
                 return (
                     row[0] or 0,
                     row[1] or 0,
@@ -228,6 +232,7 @@ class Economy(commands.Cog):
                     row[7] or 0,
                     row[8] or 0,
                     row[9] or 0,
+                    float(row[10] or 0),
                 )
 
     async def get_multiplier(self, member: discord.Member, boost_until: float, boost_mult: int, personal_boost_mult: int = 0):
@@ -243,8 +248,9 @@ class Economy(commands.Cog):
 
         now = time.time()
         total_mult = role_mult
+        is_beggar = any("Нищий" in role.name for role in member.roles)
 
-        if now < (boost_until or 0):
+        if not is_beggar and now < (boost_until or 0):
             active_boost = personal_boost_mult if personal_boost_mult and personal_boost_mult > 0 else boost_mult
             total_mult += (active_boost - 100)
 
@@ -332,7 +338,7 @@ class Economy(commands.Cog):
         if now - last_chat >= settings['chat_cd']:
             self.chat_cooldowns[user_id] = now
 
-            _, _, _, _, _, _, boost_until, _, _, personal_boost_mult = await self.get_user(user_id)
+            _, _, _, _, _, _, boost_until, _, _, personal_boost_mult, _ = await self.get_user(user_id)
             reward = random.randint(settings['chat_min'], settings['chat_max'])
             multiplier = await self.get_multiplier(message.author, boost_until, settings['boost_mult'], personal_boost_mult)
             reward = (reward * multiplier) // 100
@@ -441,7 +447,7 @@ class Economy(commands.Cog):
     @app_commands.command(name="daily", description="Получить ежедневную награду")
     async def daily(self, interaction: discord.Interaction):
         settings = await self.get_settings()
-        _, _, last_daily, _, _, _, boost_until, _, is_inv, personal_boost_mult = await self.get_user(interaction.user.id)
+        _, _, last_daily, _, _, _, boost_until, _, is_inv, personal_boost_mult, _ = await self.get_user(interaction.user.id)
 
         now = time.time()
         cooldown = 86400
@@ -483,7 +489,7 @@ class Economy(commands.Cog):
     @app_commands.command(name="work", description="Поработать и заработать монеты")
     async def work(self, interaction: discord.Interaction):
         settings = await self.get_settings()
-        _, _, _, last_work, _, _, boost_until, _, is_inv, personal_boost_mult = await self.get_user(interaction.user.id)
+        _, _, _, last_work, _, _, boost_until, _, is_inv, personal_boost_mult, beggar_golden_until = await self.get_user(interaction.user.id)
 
         now = time.time()
         is_admin = interaction.user.guild_permissions.administrator
@@ -506,7 +512,9 @@ class Economy(commands.Cog):
             return
 
         if beggar_role:
-            is_golden_beggar = random.uniform(0, 100) <= BEGGAR_GOLDEN_CHANCE
+            has_donate_golden_boost = now < beggar_golden_until
+            golden_chance = BEGGAR_DONATE_GOLDEN_CHANCE if has_donate_golden_boost else BEGGAR_GOLDEN_CHANCE
+            is_golden_beggar = random.uniform(0, 100) <= golden_chance
             golden_mult = random.randint(5, 10) if is_golden_beggar else 1
             reward = base_reward * golden_mult
 
@@ -565,7 +573,10 @@ class Economy(commands.Cog):
                     color=discord.Color.dark_grey()
                 )
 
-            embed.set_footer(text="Роль Нищий: кулдаун 1 минута, долг в банке до -1,000,000.")
+            footer_parts = ["Роль Нищий: кулдаун 1 минута, долг в банке до -1,000,000."]
+            if has_donate_golden_boost:
+                footer_parts.append(f"Шанс золотой смены: {golden_chance:g}%.")
+            embed.set_footer(text=" ".join(footer_parts))
             await interaction.response.send_message(embed=embed, ephemeral=(is_inv == 1))
 
             if is_quest_done:
@@ -695,7 +706,7 @@ class Economy(commands.Cog):
         settings = await self.get_settings()
         symbol = settings['symbol']
 
-        balance, _, _, _, _, _, _, last_donate, is_inv, _ = await self.get_user(interaction.user.id)
+        balance, _, _, _, _, _, _, last_donate, is_inv, _, _ = await self.get_user(interaction.user.id)
 
         now = time.time()
         cooldown = 86400
@@ -721,6 +732,8 @@ class Economy(commands.Cog):
             await interaction.response.send_message(f"❌ Недостаточно средств! Баланс: **{balance:,}** {symbol}", ephemeral=True)
             return
 
+        is_beggar = any("Нищий" in role.name for role in getattr(interaction.user, "roles", []))
+
         min_amount = settings['donate_min']
         max_amount = settings['donate_max']
         min_mult = settings['boost_min']
@@ -737,6 +750,7 @@ class Economy(commands.Cog):
 
         boost_dur = settings['boost_dur'] * 3600
         new_boost_until = now + boost_dur
+        beggar_boost_until = now + (BEGGAR_DONATE_BOOST_HOURS * 3600)
 
         fund_triggered = False
         fund_cycles_completed = 0
@@ -749,16 +763,27 @@ class Economy(commands.Cog):
             await self._ensure_server_fund(db)
             await db.execute("BEGIN IMMEDIATE")
 
-            await db.execute(
-                """UPDATE users
-                   SET balance = balance - ?,
-                       donated = donated + ?,
-                       donate_boost_until = ?,
-                       donate_boost_mult = ?,
-                       last_donate = ?
-                   WHERE user_id = ?""",
-                (donate_amount, donate_amount, new_boost_until, final_multiplier, now, interaction.user.id)
-            )
+            if is_beggar:
+                await db.execute(
+                    """UPDATE users
+                       SET balance = balance - ?,
+                           donated = donated + ?,
+                           beggar_golden_boost_until = ?,
+                           last_donate = ?
+                       WHERE user_id = ?""",
+                    (donate_amount, donate_amount, beggar_boost_until, now, interaction.user.id)
+                )
+            else:
+                await db.execute(
+                    """UPDATE users
+                       SET balance = balance - ?,
+                           donated = donated + ?,
+                           donate_boost_until = ?,
+                           donate_boost_mult = ?,
+                           last_donate = ?
+                       WHERE user_id = ?""",
+                    (donate_amount, donate_amount, new_boost_until, final_multiplier, now, interaction.user.id)
+                )
 
             async with db.execute(
                 """SELECT current_amount, goal_amount, bonus_mult, duration_hours, mult_label, buff_until
@@ -814,12 +839,22 @@ class Economy(commands.Cog):
         is_quest_done = await self.update_quest_progress(interaction.user.id, "donate", amount=donate_amount)
         emoji_bar = _emoji_progress_bar(rem_fund, out_goal)
 
+        if is_beggar:
+            boost_block = (
+                f"Множитель наград для роли **Нищий** не выдаётся, но вы получили шанс золотых смен **{BEGGAR_DONATE_GOLDEN_CHANCE:g}%**!\n"
+                f"Длительность: **{BEGGAR_DONATE_BOOST_HOURS} часов**."
+            )
+        else:
+            boost_block = (
+                f"Вы получили **Благословение Алатеи**!\n"
+                f"Множитель наград: **x{final_multiplier/100}**\n"
+                f"Длительность: **{settings['boost_dur']} часов**."
+            )
+
         embed = discord.Embed(
             title="❤️ Благодарим за поддержку!",
             description=f"Вы пожертвовали **{donate_amount:,}** {symbol} в фонд Алатеи.\n\n"
-                        f"Вы получили **Благословение Алатеи**!\n"
-                        f"Множитель наград: **x{final_multiplier/100}**\n"
-                        f"Длительность: **{settings['boost_dur']} часов**.\n\n"
+                        f"{boost_block}\n\n"
                         f"🏦 Копилка сервера: **{rem_fund:,} / {out_goal:,}** {symbol} *(цель: {out_label} на {out_hours}ч)*\n"
                         f"{emoji_bar}",
             color=discord.Color.magenta()
