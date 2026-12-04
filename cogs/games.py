@@ -325,44 +325,34 @@ class TicTacToeView(discord.ui.View):
         for child in self.children:
             child.disabled = True
 
-        today = datetime.now().strftime("%Y-%m-%d")
-
         async with aiosqlite.connect(DB_PATH) as db:
             async with db.execute(
-                "SELECT balance, ttt_wins_today, last_ttt_date FROM users WHERE user_id = ?",
+                "SELECT balance FROM users WHERE user_id = ?",
                 (self.player.id,)
             ) as cursor:
                 row = await cursor.fetchone()
-                balance, ttt_wins, last_date = row if row else (0, 0, "")
-
-            if last_date != today:
-                ttt_wins = 0
+                balance = row[0] if row else 0
 
             if result == "win":
                 new_balance = balance + self.bet * 2
-                new_ttt_wins = ttt_wins + 1
                 text = f"Вы победили! +{self.bet:,}"
                 color = discord.Color.green()
                 await db.execute(
-                    "UPDATE users SET balance = ?, ttt_wins_today = ?, last_ttt_date = ? WHERE user_id = ?",
-                    (new_balance, new_ttt_wins, today, self.player.id)
+                    "UPDATE users SET balance = ? WHERE user_id = ?",
+                    (new_balance, self.player.id)
                 )
             elif result == "draw":
                 new_balance = balance + self.bet
                 text = "Ничья. Ставка возвращена."
                 color = discord.Color.light_grey()
                 await db.execute(
-                    "UPDATE users SET balance = ?, ttt_wins_today = ?, last_ttt_date = ? WHERE user_id = ?",
-                    (new_balance, ttt_wins, today, self.player.id)
+                    "UPDATE users SET balance = ? WHERE user_id = ?",
+                    (new_balance, self.player.id)
                 )
             else:
                 new_balance = balance
                 text = "Вы проиграли."
                 color = discord.Color.red()
-                await db.execute(
-                    "UPDATE users SET balance = ?, ttt_wins_today = ?, last_ttt_date = ? WHERE user_id = ?",
-                    (new_balance, ttt_wins, today, self.player.id)
-                )
 
             await db.commit()
 
@@ -420,25 +410,29 @@ class Games(commands.Cog):
                 if not user_row:
                     await db.execute("INSERT INTO users (user_id, balance) VALUES (?, 0)", (interaction.user.id,))
                     await db.commit()
-                    ttt_wins, last_date, balance = 0, "", 0
+                    ttt_attempts, last_date, balance = 0, "", 0
                 else:
-                    ttt_wins, last_date, balance = user_row
+                    ttt_attempts, last_date, balance = user_row
 
             today = datetime.now().strftime("%Y-%m-%d")
             if last_date != today:
-                ttt_wins = 0
+                ttt_attempts = 0
                 await db.execute("UPDATE users SET ttt_wins_today = 0, last_ttt_date = ? WHERE user_id = ?", (today, interaction.user.id))
                 await db.commit()
 
-            if actual_limit <= 0 or ttt_wins >= actual_limit:
-                await interaction.followup.send(f"❌ Вы достигли дневного лимита побед в Крестиках-Ноликах ({actual_limit}). Возвращайтесь завтра!", ephemeral=True)
+            if actual_limit <= 0 or ttt_attempts >= actual_limit:
+                await interaction.followup.send(f"❌ Вы достигли дневного лимита попыток в Крестиках-Ноликах ({actual_limit}). Возвращайтесь завтра!", ephemeral=True)
                 return
 
             if balance < bet:
                 await interaction.followup.send(f"❌ Недостаточно средств! Ваш баланс: {balance:,} {symbol}", ephemeral=True)
                 return
 
-            await db.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (bet, interaction.user.id))
+            new_ttt_attempts = ttt_attempts + 1
+            await db.execute(
+                "UPDATE users SET balance = balance - ?, ttt_wins_today = ?, last_ttt_date = ? WHERE user_id = ?",
+                (bet, new_ttt_attempts, today, interaction.user.id)
+            )
 
             now = datetime.now()
             today = now.strftime("%Y-%m-%d")
