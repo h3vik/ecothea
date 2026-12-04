@@ -271,8 +271,7 @@ class Coinflip(commands.Cog):
         embed = discord.Embed(color=discord.Color.blue())
         embed.set_image(url="attachment://coinflip.gif")
 
-        await interaction.followup.send(embed=embed, file=file)
-        msg = await interaction.original_response()
+        msg = await interaction.edit_original_response(embed=embed, attachments=[file])
 
         await asyncio.sleep(5.0)
 
