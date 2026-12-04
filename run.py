@@ -15,11 +15,36 @@ if not TOKEN:
     print("Ошибка: Токен не найден.")
     sys.exit(1)
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+)
+log = logging.getLogger("ecothea")
+
 
 class EcotheaBot(commands.Bot):
     def __init__(self):
         super().__init__(command_prefix="!", intents=discord.Intents.all())
+        self.tree.on_error = self.on_app_command_error
+
+    async def on_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
+        original_error = getattr(error, "original", error)
+        log.error(
+            "Ошибка slash-команды (пользователь %s, команда %s): %s",
+            getattr(interaction.user, "id", "unknown"),
+            getattr(getattr(interaction, "command", None), "qualified_name", "unknown"),
+            original_error,
+            exc_info=(type(original_error), original_error, original_error.__traceback__)
+        )
+
+        message = "❌ При выполнении команды произошла ошибка. Попробуйте ещё раз позже."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(message, ephemeral=True)
+            else:
+                await interaction.response.send_message(message, ephemeral=True)
+        except discord.HTTPException:
+            log.exception("Не удалось отправить пользователю сообщение об ошибке команды")
 
     async def setup_hook(self):
         # 1. Инициализация БД
@@ -49,21 +74,25 @@ class EcotheaBot(commands.Bot):
             "cogs.games",           # Соло крестики-нолики
             "cogs.games_pvp",    # PvP крестики-нолики (если у тебя есть этот файл)
             "cogs.backup",
-            "cogs.admin_lock",
             "cogs.coinflip"
         ]
         
+        failed_cogs = []
         for cog in cogs_to_load:
             try:
                 await self.load_extension(cog)
-                print(f"  [+] {cog} загружен")
+                log.info("Cog загружен: %s", cog)
             except Exception as e:
                 if "already loaded" in str(e).lower():
-                    print(f"  [~] {cog} уже загружен, пропускаем")
+                    log.info("Cog уже загружен, пропускаем: %s", cog)
                 else:
-                    print(f"  [!] ОШИБКА в {cog}: {e}")
-                    
-        print("Все модули обработаны.")
+                    failed_cogs.append(cog)
+                    log.exception("Не удалось загрузить cog: %s", cog)
+
+        if failed_cogs:
+            log.error("Бот запущен не со всеми модулями. Ошибки загрузки: %s", ", ".join(failed_cogs))
+        else:
+            log.info("Все cog-модули успешно загружены.")
 
         # 3. Синхронизация команд для НЕСКОЛЬКИХ серверов (мгновенно)
         GUILD_IDS = [
@@ -78,11 +107,11 @@ class EcotheaBot(commands.Bot):
             try:
                 await self.tree.sync(guild=guild)
                 print(f"  [+] Команды синхронизированы для сервера {guild_id}")
-            except Exception as e:
-                print(f"  [!] Ошибка синхронизации для {guild_id}: {e}")
+            except Exception:
+                log.exception("Ошибка синхронизации команд для сервера %s", guild_id)
 
     async def on_ready(self):
-        print(f"\n✅ Бот {self.user} в сети!")
+        log.info("Бот %s в сети!", self.user)
 
 async def main():
     bot = EcotheaBot()
