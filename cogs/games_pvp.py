@@ -1,4 +1,5 @@
 import discord
+import logging
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
@@ -9,6 +10,8 @@ from datetime import datetime
 from core.config import DB_PATH
 
 LUDIK_ROLE_ID = 1575241609019265186
+
+log = logging.getLogger(__name__)
 
 W, H = 1536, 1024
 BASE = Path(__file__).resolve().parent.parent
@@ -225,7 +228,7 @@ class TicTacToePvPView(discord.ui.View):
         self, bot, bet, p1, p2, guild,
         p1_avatar_bytes: bytes | None = None, p2_avatar_bytes: bytes | None = None
     ):
-        super().__init__(timeout=120.0)
+        super().__init__(timeout=600.0)
         self.bot = bot
         self.bet = bet
         self.p1 = p1
@@ -325,6 +328,38 @@ class TicTacToePvPView(discord.ui.View):
         embed.set_image(url="attachment://tictactoe_pvp_final.png")
         await self._apply_board_update(interaction, embed, file)
         self.stop()
+
+    async def on_timeout(self):
+        if self.finished:
+            return
+
+        self.finished = True
+        for child in self.children:
+            child.disabled = True
+
+        try:
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute(
+                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    (self.bet, self.p1.id)
+                )
+                await db.execute(
+                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    (self.bet, self.p2.id)
+                )
+                await db.commit()
+        except Exception:
+            log.exception("Не удалось вернуть ставки после тайм-аута PvP крестиков-ноликов")
+            return
+
+        if self.message:
+            try:
+                await self.message.edit(
+                    content="⌛ PvP-игра отменена из-за бездействия. Обе ставки возвращены.",
+                    view=self
+                )
+            except discord.HTTPException:
+                log.exception("Не удалось обновить сообщение после тайм-аута PvP крестиков-ноликов")
 
 
 class ChangeBetModal(discord.ui.Modal, title="Изменить ставку"):
