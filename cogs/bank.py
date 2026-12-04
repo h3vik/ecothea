@@ -80,6 +80,15 @@ class BankModal(discord.ui.Modal):
 
         self.add_item(self.amount_input)
 
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        try:
+            if not interaction.response.is_done():
+                await interaction.response.send_message("❌ Произошла ошибка при выполнении операции.", ephemeral=True)
+            else:
+                await interaction.followup.send("❌ Произошла ошибка при выполнении операции.", ephemeral=True)
+        except Exception:
+            pass
+
     async def on_submit(self, interaction: discord.Interaction):
         try:
             await interaction.response.defer(ephemeral=True)
@@ -222,8 +231,7 @@ class BankModal(discord.ui.Modal):
             if self.parent_view.message is not None:
                 try:
                     await self.parent_view.message.edit(
-                        embed=_build_bank_embed(new_balance, new_bank, symbol),
-                        view=self.parent_view
+                        embed=_build_bank_embed(new_balance, new_bank, symbol)
                     )
                 except Exception:
                     pass
@@ -247,7 +255,7 @@ class BankModal(discord.ui.Modal):
 
 class BankView(discord.ui.View):
     def __init__(self, user_id, balance, bank_balance, symbol, owner_id=None):
-        super().__init__(timeout=120)
+        super().__init__(timeout=300)
         self.user_id = user_id
         self.symbol = symbol
         self.owner_id = owner_id if owner_id is not None else user_id
@@ -258,6 +266,15 @@ class BankView(discord.ui.View):
         for item in self.children:
             if isinstance(item, discord.ui.Button) and item.label == "Снять из банка":
                 item.disabled = (bank_balance or 0) <= 0
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
+        try:
+            if not interaction.response.is_done():
+                await interaction.response.send_message("❌ Ошибка при обработке кнопки.", ephemeral=True)
+            else:
+                await interaction.followup.send("❌ Ошибка при обработке кнопки.", ephemeral=True)
+        except Exception:
+            pass
 
     async def _fetch_fresh_state(self):
         async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
