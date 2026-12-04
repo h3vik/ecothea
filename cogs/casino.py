@@ -3,6 +3,7 @@ from discord.ext import commands
 from discord import app_commands
 import aiosqlite
 import random
+import logging
 import io
 import os
 from datetime import datetime
@@ -212,7 +213,8 @@ async def advance_casino_quest(db, user_id: int):
 
 class BlackjackVisualView(discord.ui.View):
     def __init__(self, bot, bet, symbol, player_hand, dealer_hand, deck, user_id, guild):
-        super().__init__(timeout=60.0)
+        # 10 минут на ход; при бездействии возвращаем текущую ставку, включая удвоение.
+        super().__init__(timeout=600.0)
         self.bot = bot
         self.bet = bet
         self.symbol = symbol
@@ -222,6 +224,7 @@ class BlackjackVisualView(discord.ui.View):
         self.user_id = user_id
         self.guild = guild
         self.message = None
+        self.finished = False
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.user_id:
@@ -244,6 +247,10 @@ class BlackjackVisualView(discord.ui.View):
             await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
 
     async def end_game(self, interaction, result, current_bet=None):
+        if self.finished:
+            return
+        self.finished = True
+
         if current_bet is None:
             current_bet = self.bet
 
@@ -291,6 +298,35 @@ class BlackjackVisualView(discord.ui.View):
         else:
             await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
 
+    async def on_timeout(self):
+        # Возвращаем всю текущую ставку: если игрок удвоил её, возвращается и добавленная часть.
+        if self.finished:
+            return
+        self.finished = True
+
+        try:
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute(
+                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    (self.bet, self.user_id)
+                )
+                await db.commit()
+        except Exception:
+            logging.exception("Не удалось вернуть ставку после тайм-аута обычного блэкджека")
+            return
+
+        for child in self.children:
+            child.disabled = True
+
+        if self.message:
+            try:
+                await self.message.edit(
+                    content=f"⌛ Игра отменена из-за бездействия. Ставка **{self.bet:,}** {self.symbol} возвращена.",
+                    view=self
+                )
+            except discord.HTTPException:
+                logging.exception("Не удалось обновить сообщение после тайм-аута обычного блэкджека")
+
     async def _run_stand(self, interaction: discord.Interaction):
         if not interaction.response.is_done():
             await interaction.response.defer()
@@ -310,6 +346,9 @@ class BlackjackVisualView(discord.ui.View):
 
     @discord.ui.button(label="Взять", style=discord.ButtonStyle.success, emoji="🃏")
     async def hit(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if self.finished:
+            await interaction.response.send_message("⌛ Эта игра уже завершена.", ephemeral=True)
+            return
         await interaction.response.defer()
         self.player_hand.append(self.deck.pop())
         score = calculate_score(self.player_hand)
@@ -332,10 +371,16 @@ class BlackjackVisualView(discord.ui.View):
 
     @discord.ui.button(label="Хватит", style=discord.ButtonStyle.danger, emoji="🛑")
     async def stand_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if self.finished:
+            await interaction.response.send_message("⌛ Эта игра уже завершена.", ephemeral=True)
+            return
         await self._run_stand(interaction)
 
     @discord.ui.button(label="Удвоить", style=discord.ButtonStyle.primary, emoji="💰")
     async def double_down(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if self.finished:
+            await interaction.response.send_message("⌛ Эта игра уже завершена.", ephemeral=True)
+            return
         await interaction.response.defer()
 
         async with aiosqlite.connect(DB_PATH) as db:
