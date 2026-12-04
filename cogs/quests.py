@@ -8,16 +8,43 @@ import time
 from datetime import datetime, timedelta
 from core.config import DB_PATH
 
-# Цвета для разных периодов
 COLOR_DAILY = discord.Color.blue()
 COLOR_WEEKLY = discord.Color.purple()
 COLOR_MONTHLY = discord.Color.red()
 COLOR_GOLDEN = discord.Color.gold()
 
-# --- МЕСТО ДЛЯ БАННЕРОВ ---
 BANNER_DAILY = "https://cdn.discordapp.com/attachments/1565998014907027567/1568984812876857474/f0486fbe-d8a8-4115-8b31-c5469d4c715b.png"
 BANNER_WEEKLY = "https://cdn.discordapp.com/attachments/1570000999060607036/1571190161394630727/ad69a20e773903ad.png?ex=6af9d45d&is=6af882dd&hm=1250567492ec19fef33bee1f49bc617f264b923d35c0675d8a5c632628d187e3&"
 BANNER_MONTHLY = "https://cdn.discordapp.com/attachments/1570000999060607036/1571190186006683718/5d5586f7729c5106.png?ex=6af9d463&is=6af882e3&hm=84fb2d8f02293c9ede019243a662921d6753e2962ff25094688b12262c303c5c&"
+
+
+async def send_quest_completed_dm(bot: commands.Bot, user_id: int, quest_title: str, reward_text: str):
+    async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with db.execute("SELECT COALESCE(notify_quests, 0) FROM users WHERE user_id = ?", (user_id,)) as cursor:
+            row = await cursor.fetchone()
+            if not row or row[0] != 1:
+                return
+
+    user = bot.get_user(user_id)
+    if user is None:
+        try:
+            user = await bot.fetch_user(user_id)
+        except Exception:
+            return
+
+    embed = discord.Embed(
+        title="🎉 Квест выполнен!",
+        description=(
+            f"Вы выполнили задание **«{quest_title}»**!\n"
+            f"🎁 Награда: {reward_text}\n\n"
+            f"Зайдите в `/quests`, чтобы забрать её."
+        ),
+        color=discord.Color.gold()
+    )
+    try:
+        await user.send(embed=embed)
+    except Exception:
+        pass
 
 
 async def _ensure_quest_owner(interaction: discord.Interaction, owner_id: int | None) -> bool:
@@ -56,7 +83,6 @@ def get_time_left(period):
     return f"через {diff.days}д {diff.seconds // 3600}ч" if diff.days > 0 else f"через {diff.seconds // 3600}ч {(diff.seconds % 3600) // 60}м"
 
 
-# --- КНОПКА "ЗАБРАТЬ НАГРАДУ" ---
 class ClaimQuestButton(discord.ui.Button):
     def __init__(self, quest_id, reward_amount, reward_role_id, owner_id):
         unique_id = str(uuid.uuid4())
@@ -95,7 +121,6 @@ class ClaimQuestButton(discord.ui.Button):
                     await interaction.response.send_message("❌ Роль не найдена на сервере.", ephemeral=True)
                     return
 
-            # --- ЛОГИКА БАФФА НА КВЕСТЫ x1.25 ---
             final_reward = self.reward_amount
             if self.reward_amount > 0:
                 async with db.execute("SELECT donate_boost_until FROM users WHERE user_id = ?", (interaction.user.id,)) as u_cursor:
@@ -140,7 +165,6 @@ class ClaimQuestButton(discord.ui.Button):
         await interaction.followup.send(embed=embed, ephemeral=True)
 
 
-# --- КНОПКА ПЕРЕКЛЮЧЕНИЯ СТРАНИЦ ---
 class QuestPageButton(discord.ui.Button):
     def __init__(self, label, page_type, current_page, user_id, symbol, quests_data, notify_enabled):
         style = discord.ButtonStyle.primary if page_type == current_page else discord.ButtonStyle.secondary
@@ -157,7 +181,6 @@ class QuestPageButton(discord.ui.Button):
         await interaction.response.edit_message(view=new_view)
 
 
-# --- КНОПКА УВЕДОМЛЕНИЙ В ЛС ---
 class ToggleNotifyButton(discord.ui.Button):
     def __init__(self, user_id, is_enabled, quests_data, symbol, current_page):
         label = "🔕 Отключить уведомления в ЛС" if is_enabled else "🔔 Включить уведомления в ЛС"
@@ -172,7 +195,8 @@ class ToggleNotifyButton(discord.ui.Button):
             return
 
         async with aiosqlite.connect(DB_PATH) as db:
-            async with db.execute("SELECT notify_quests FROM users WHERE user_id = ?", (self.user_id,)) as cursor:
+            await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (self.user_id,))
+            async with db.execute("SELECT COALESCE(notify_quests, 0) FROM users WHERE user_id = ?", (self.user_id,)) as cursor:
                 row = await cursor.fetchone()
                 current_state = row[0] if row else 0
 
@@ -282,7 +306,8 @@ class Quests(commands.Cog):
                 row = await cursor.fetchone()
                 symbol = row[0] if row else "🪙"
 
-            async with db.execute("SELECT notify_quests FROM users WHERE user_id = ?", (user_id,)) as cursor:
+            await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (user_id,))
+            async with db.execute("SELECT COALESCE(notify_quests, 0) FROM users WHERE user_id = ?", (user_id,)) as cursor:
                 row = await cursor.fetchone()
                 notify_enabled = bool(row[0]) if row else False
 
