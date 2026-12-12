@@ -427,7 +427,7 @@ class BlackjackPvPView(discord.ui.View):
             except discord.HTTPException:
                 log.exception("Не удалось обновить сообщение после тайм-аута PvP-блэкджека")
 
-    @discord.ui.button(label="Взять", style=discord.ui.ButtonStyle.success, emoji="🃏")
+    @discord.ui.button(label="Взять", style=discord.ButtonStyle.success, emoji="🃏")
     async def hit(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.handle_action(interaction, "hit")
 
