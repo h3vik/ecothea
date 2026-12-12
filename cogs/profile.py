@@ -2,7 +2,7 @@ import discord
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 PARASITE_ROLE_ID = 1575191283243425962
 
@@ -18,7 +18,7 @@ class Profile(commands.Cog):
         viewer = interaction.user
         is_admin = viewer.guild_permissions.administrator
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("""
                 SELECT u.balance, u.bank_balance, u.donated, u.cases_opened, u.is_invisible, u.has_paid_debt, u.parasite_earned, u.has_parasite_role_ever,
                        (SELECT COUNT(*) FROM user_quests WHERE user_id = u.user_id AND is_completed = 2),
@@ -44,7 +44,7 @@ class Profile(commands.Cog):
                 has_paid_debt = 1
 
         has_shield = False
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT name FROM shop_items WHERE is_protected = 1") as cursor:
                 protected_roles = await cursor.fetchall()
         for p_role in protected_roles:

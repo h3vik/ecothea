@@ -4,7 +4,7 @@ from discord import app_commands
 import aiosqlite
 import random
 from datetime import datetime
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 # --- МОДАЛКА ДЛЯ ВВОДА ДАННЫХ КВЕСТА (5 ПОЛЕЙ) ---
 class QuestDetailsModal(discord.ui.Modal, title="Детали квеста"):
@@ -35,7 +35,7 @@ class QuestDetailsModal(discord.ui.Modal, title="Детали квеста"):
             await interaction.response.send_message("❌ Неверный формат! Проверь числа.", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("PRAGMA table_info(quest_templates)") as cursor:
                 columns = [col[1] for col in await cursor.fetchall()]
                 if "channel_id" not in columns:
@@ -66,7 +66,7 @@ class EditQuestTemplateModal(discord.ui.Modal, title="Редактировать
             await interaction.response.send_message("❌ ID должен быть числом!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             # Проверяем существование
             async with db.execute("SELECT id FROM quest_templates WHERE id = ?", (q_id,)) as cursor:
                 if not await cursor.fetchone():
@@ -232,7 +232,7 @@ class QuestBuilderMainView(discord.ui.View):
 
     @discord.ui.button(label="Список квестов", style=discord.ButtonStyle.secondary, emoji="📋", row=0)
     async def list_quests(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("PRAGMA table_info(quest_templates)") as cursor:
                 columns = [col[1] for col in await cursor.fetchall()]
                 if "channel_id" not in columns:
@@ -273,7 +273,7 @@ class DeleteQuestTemplateModal(discord.ui.Modal, title="Удалить шабл�
             q_id = int(self.quest_id.value)
         except ValueError:
             return
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("DELETE FROM quest_templates WHERE id = ?", (q_id,))
             await db.commit()
         await interaction.response.send_message(f"✅ Шаблон ID {q_id} удален!", ephemeral=True)
@@ -298,7 +298,7 @@ class QuestBuilder(commands.Cog):
         current_week = datetime.now().strftime("%Y-W%W")
         current_month = datetime.now().strftime("%Y-%m")
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("PRAGMA table_info(user_quests)") as cursor:
                 columns = [col[1] for col in await cursor.fetchall()]
                 if "template_id" not in columns:

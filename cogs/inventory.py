@@ -3,11 +3,11 @@ from discord.ext import commands
 from discord import app_commands
 import aiosqlite
 import time
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 
 async def inventory_autocomplete(interaction: discord.Interaction, current: str):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
         async with db.execute("""
             SELECT DISTINCT s.name
             FROM inventory i
@@ -49,7 +49,7 @@ class Inventory(commands.Cog):
 
     @app_commands.command(name="inventory", description="Посмотреть свой инвентарь")
     async def inventory(self, interaction: discord.Interaction):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("""
                 SELECT s.id, s.name, s.message, s.is_key
                 FROM inventory i
@@ -91,7 +91,7 @@ class Inventory(commands.Cog):
     @app_commands.describe(item_name="Начни вводить название, чтобы выбрать предмет")
     @app_commands.autocomplete(item_name=inventory_autocomplete)
     async def use(self, interaction: discord.Interaction, item_name: str):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             has_role_col = await _has_role_id_column(db)
 
             async with db.execute("SELECT is_invisible FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:

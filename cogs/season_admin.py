@@ -6,7 +6,7 @@ import datetime
 import asyncio
 import re
 import uuid
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 
 def parse_role_ids(raw_text: str) -> set[int]:
@@ -103,7 +103,7 @@ class ResetSeasonModal(discord.ui.Modal, title="Подтверждение сб�
         guild = interaction.guild
         channel = interaction.channel
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("""
                 CREATE TABLE IF NOT EXISTS season_history (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -282,7 +282,7 @@ class HistoryView(discord.ui.View):
 
 # --- ВСПОМОГАТЕЛЬНАЯ ФУНКЦИЯ ДЛЯ ОТПРАВКИ ИСТОРИИ ---
 async def show_history_menu(interaction: discord.Interaction):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
         async with db.execute("SELECT DISTINCT season_id FROM season_history ORDER BY id DESC") as cursor:
             seasons = [row[0] for row in await cursor.fetchall()]
 
@@ -314,7 +314,7 @@ class SeasonAdminView(discord.ui.View):
 
     @discord.ui.button(label="Текущий топ", style=discord.ButtonStyle.primary, emoji="🏆", row=0)
     async def current_top(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT currency_symbol FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 symbol = row[0] if row else "🪙"

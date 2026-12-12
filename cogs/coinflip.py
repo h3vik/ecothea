@@ -11,7 +11,7 @@ import imageio.v3 as iio
 from datetime import datetime
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 LUDIK_ROLE_ID = 123456789012345678
 
@@ -180,7 +180,7 @@ class Coinflip(commands.Cog):
 
         await interaction.response.defer()
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             today_str = datetime.now().strftime("%Y-%m-%d")
 
             async with db.execute("SELECT currency_symbol, coinflip_min_bet, coinflip_max_bet, coinflip_daily_limit FROM settings WHERE id = 1") as cursor:
@@ -263,7 +263,7 @@ class Coinflip(commands.Cog):
         gif_buffer = io.BytesIO(gif_bytes)
 
         if payout > 0:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (payout, interaction.user.id))
                 await db.commit()
 

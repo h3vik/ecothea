@@ -3,7 +3,7 @@ import aiosqlite
 import discord
 from discord import app_commands
 from discord.ext import commands
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 # Роль «невидимка»
 INVISIBLE_ROLE_ID = 1571093975962751007
@@ -142,7 +142,7 @@ class Leaderboard(commands.Cog):
             return
 
         flag_value = 1 if has_role else 0
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute(
                 "UPDATE users SET is_invisible = ? WHERE user_id = ?",
                 (flag_value, after.id)
@@ -154,7 +154,7 @@ class Leaderboard(commands.Cog):
         is_admin = bool(interaction.guild and interaction.user.guild_permissions.administrator)
         await interaction.response.defer(ephemeral=is_admin)
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT currency_symbol, currency_name FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 symbol = row[0] if row and row[0] else "🪙"

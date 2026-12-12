@@ -4,7 +4,7 @@ from discord import app_commands
 import aiosqlite
 import random
 import time
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 # Время на взлом (18 секунд)
 TIME_LIMIT = 18.0
@@ -43,7 +43,7 @@ class HackView(discord.ui.View):
         for child in self.children:
             child.disabled = True
         
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT balance FROM users WHERE user_id = ?", (self.robber.id,)) as cursor:
                 row = await cursor.fetchone()
                 bal = row[0] if row else 0
@@ -85,7 +85,7 @@ class HackButton(discord.ui.Button):
                         color=discord.Color.orange()
                     )
                 else:
-                    async with aiosqlite.connect(DB_PATH) as db:
+                    async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                         async with db.execute("SELECT balance FROM users WHERE user_id = ?", (view.target.id,)) as cursor:
                             row = await cursor.fetchone()
                             target_bal = row[0] if row else 0
@@ -131,7 +131,7 @@ class HackButton(discord.ui.Button):
         else:
             view.stop()
             
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 async with db.execute("SELECT balance FROM users WHERE user_id = ?", (view.robber.id,)) as cursor:
                     row = await cursor.fetchone()
                     bal = row[0] if row else 0
@@ -173,7 +173,7 @@ class Crimes(commands.Cog):
             return
 
         # ПРОВЕРКА НА ЗАЩИЩЕННУЮ РОЛЬ (Личный сейф и т.д.)
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT name FROM shop_items WHERE is_protected = 1") as cursor:
                 protected_roles = await cursor.fetchall()
         
@@ -184,7 +184,7 @@ class Crimes(commands.Cog):
 
         is_admin = interaction.user.guild_permissions.administrator
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT rob_cooldown, currency_symbol FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 cooldown, symbol = row if row else (1814400, "🪙")

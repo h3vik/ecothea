@@ -3,7 +3,7 @@ from discord.ext import commands
 from discord import app_commands
 import aiosqlite
 from datetime import datetime
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 
 async def _is_user_invisible(interaction: discord.Interaction, user_id: int) -> bool:
@@ -15,7 +15,7 @@ async def _is_user_invisible(interaction: discord.Interaction, user_id: int) -> 
         if member:
             has_role = any("Невидимый" in r.name for r in member.roles)
 
-    async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
         async with db.execute("SELECT COALESCE(is_invisible, 0) FROM users WHERE user_id = ?", (user_id,)) as cursor:
             row = await cursor.fetchone()
             db_inv = (row[0] == 1) if row else False
@@ -95,7 +95,7 @@ class BankModal(discord.ui.Modal):
         except discord.NotFound:
             return
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT currency_symbol FROM settings WHERE id = 1") as s_cur:
                 s_row = await s_cur.fetchone()
                 symbol = s_row[0] if s_row else self.symbol
@@ -140,7 +140,7 @@ class BankModal(discord.ui.Modal):
 
         is_quest_done = False
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("BEGIN IMMEDIATE")
             try:
                 if self.action == "deposit":
@@ -277,7 +277,7 @@ class BankView(discord.ui.View):
             pass
 
     async def _fetch_fresh_state(self):
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT currency_symbol FROM settings WHERE id = 1") as s_cur:
                 s_row = await s_cur.fetchone()
                 symbol = s_row[0] if s_row else self.symbol
@@ -331,7 +331,7 @@ class Bank(commands.Cog):
         except discord.NotFound:
             return
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT currency_symbol FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 symbol = row[0] if row else "🪙"

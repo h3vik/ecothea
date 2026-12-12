@@ -5,7 +5,7 @@ import aiosqlite
 import time
 import uuid
 from datetime import datetime
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 SHOP_COLOR = discord.Color.red()
 SHOP_BANNER_URL = "https://cdn.discordapp.com/attachments/1570000999060607036/1575200020700069999/image.png?ex=6b086ad6&is=6b071956&hm=f860f595fe1203a02e539ad81f0499c8908c9be5f9b5447055d9ff869601d5c7&"
@@ -71,7 +71,7 @@ class AddRoleModal(discord.ui.Modal, title="Добавить роль в маг�
 
         message = self.item_message.value.strip() or None
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             try:
                 await db.execute(
                     "INSERT INTO shop_items (name, price, role_id, message) VALUES (?, ?, ?, ?)",
@@ -108,7 +108,7 @@ class AddProtectedRoleModal(discord.ui.Modal, title="Добавить ЗАЩИЩ
 
         message = self.item_message.value.strip() or None
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             try:
                 await db.execute(
                     "INSERT INTO shop_items (name, price, role_id, message, is_protected) VALUES (?, ?, ?, ?, 1)",
@@ -140,7 +140,7 @@ class AddMoneyModal(discord.ui.Modal, title="Добавить предмет с 
 
         message = self.item_message.value.strip() or None
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             try:
                 await db.execute(
                     "INSERT INTO shop_items (name, price, add_balance, message) VALUES (?, ?, ?, ?)",
@@ -171,7 +171,7 @@ class AddTextModal(discord.ui.Modal, title="Добавить текстовый 
 
         final_message = self.item_description.value.strip() or self.item_message.value.strip()
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             try:
                 await db.execute(
                     "INSERT INTO shop_items (name, price, message) VALUES (?, ?, ?)",
@@ -227,7 +227,7 @@ class AddLimitItemModal(discord.ui.Modal, title="Добавить лимитир
 
         role_id = int(self.item_role.value) if self.item_role.value else None
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             try:
                 await db.execute(
                     "INSERT INTO shop_items (name, price, stock, expires_at, role_id) VALUES (?, ?, ?, ?, ?)",
@@ -263,7 +263,7 @@ class EditItemModal(discord.ui.Modal, title="Редактировать пред
             await interaction.response.send_message("❌ ID должен быть числом!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT name FROM shop_items WHERE id = ?", (item_id,)) as cursor:
                 if not await cursor.fetchone():
                     await interaction.response.send_message("❌ Предмет с таким ID не найден!", ephemeral=True)
@@ -308,7 +308,7 @@ class DeleteItemModal(discord.ui.Modal, title="Удалить предмет"):
             await interaction.response.send_message("❌ ID должен быть числом!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT name FROM shop_items WHERE id = ?", (i_id,)) as cursor:
                 row = await cursor.fetchone()
                 if not row:
@@ -380,7 +380,7 @@ class ItemBuyButton(discord.ui.Button):
 
         is_beggar = _is_beggar_member(interaction.user, name)
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("BEGIN IMMEDIATE")
             async with db.execute(
                 "SELECT COALESCE(balance, 0), COALESCE(bank_balance, 0) FROM users WHERE user_id = ?",
@@ -658,7 +658,7 @@ class AdminView(discord.ui.View):
 
     @discord.ui.button(label="Список ID", style=discord.ButtonStyle.secondary, emoji="🔍", row=3)
     async def list_ids(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT id, name, price, is_key, is_protected FROM shop_items ORDER BY id") as cursor:
                 items = await cursor.fetchall()
 
@@ -701,7 +701,7 @@ class Shop(commands.Cog):
 
     @app_commands.command(name="shop", description="Магазин предметов")
     async def shop(self, interaction: discord.Interaction):
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("PRAGMA table_info(shop_items)") as cursor:
                 columns = [col[1] for col in await cursor.fetchall()]
                 if "stock" not in columns:

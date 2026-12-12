@@ -9,7 +9,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 LUDIK_ROLE_ID = 1575241609019265186
 
@@ -254,7 +254,7 @@ class BlackjackVisualView(discord.ui.View):
         if current_bet is None:
             current_bet = self.bet
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT balance FROM users WHERE user_id = ?", (self.user_id,)) as cursor:
                 row = await cursor.fetchone()
                 balance = row[0] if row else 0
@@ -305,7 +305,7 @@ class BlackjackVisualView(discord.ui.View):
         self.finished = True
 
         try:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute(
                     "UPDATE users SET balance = balance + ? WHERE user_id = ?",
                     (self.bet, self.user_id)
@@ -383,7 +383,7 @@ class BlackjackVisualView(discord.ui.View):
             return
         await interaction.response.defer()
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT balance FROM users WHERE user_id = ?", (self.user_id,)) as cursor:
                 row = await cursor.fetchone()
                 balance = row[0] if row else 0
@@ -429,7 +429,7 @@ class CasinoVisual(commands.Cog):
 
         await interaction.response.defer()
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             today_str = datetime.now().strftime("%Y-%m-%d")
 
             async with db.execute("SELECT currency_symbol, bj_min_bet, bj_max_bet, bj_daily_limit FROM settings WHERE id = 1") as cursor:
@@ -484,7 +484,7 @@ class CasinoVisual(commands.Cog):
         player_score = calculate_score(player_hand)
 
         if player_score == 21:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 win_amount = int(bet * 2.5)
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (win_amount, interaction.user.id))
                 await db.commit()

@@ -7,7 +7,7 @@ import shutil
 import io
 import datetime
 from pathlib import Path
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 class Backup(commands.Cog):
     def __init__(self, bot):

@@ -5,7 +5,7 @@ import aiosqlite
 import random
 import asyncio
 from datetime import datetime
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 RED_NUMBERS = [1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]
 
@@ -54,7 +54,7 @@ class Roulette(commands.Cog):
 
         await interaction.response.defer()
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             today_str = datetime.now().strftime("%Y-%m-%d")
 
             async with db.execute("SELECT currency_symbol, roulette_min_bet, roulette_max_bet, roulette_daily_limit FROM settings WHERE id = 1") as cursor:
@@ -176,7 +176,7 @@ class Roulette(commands.Cog):
                 payout = bet * 2
                 multiplier_text = "x2"
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             if is_win:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (payout, interaction.user.id))
                 await db.commit()

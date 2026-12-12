@@ -6,7 +6,7 @@ import random
 import asyncio
 import time
 from datetime import datetime
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 REWARD_EMOJIS = {
     "money": "💰", "role": "🎭", "multiplier": "✨", "reset_kd": "⏳", "empty": "💨", "jackpot": "👑", "item": "🎒"
@@ -183,7 +183,7 @@ class CaseOpenButton(discord.ui.Button):
         await interaction.response.defer()
         is_quest_done = False
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("BEGIN IMMEDIATE")
             try:
                 if self.req_key_id:
@@ -273,7 +273,7 @@ class CaseOpenButton(discord.ui.Button):
             )
 
         try:
-            async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     line_text, is_jackpot, rolled_type = await _roll_single_case(
@@ -346,7 +346,7 @@ class CaseTripleOpenButton(discord.ui.Button):
         count = 3
         total_price = (self.price or 0) * count
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("BEGIN IMMEDIATE")
             try:
                 if self.req_key_id:
@@ -448,7 +448,7 @@ class CaseTripleOpenButton(discord.ui.Button):
             lines = []
             any_jackpot = False
 
-            async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     for idx in range(1, count + 1):
@@ -503,7 +503,7 @@ class CaseInfoButton(discord.ui.Button):
         if not await _ensure_case_owner(interaction, owner_id):
             return
 
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("""
                 SELECT ci.item_type, ci.amount_min, ci.amount_max, ci.role_id, ci.weight, si.name
                 FROM case_items ci LEFT JOIN shop_items si ON ci.item_id = si.id WHERE ci.case_id = ?
@@ -574,13 +574,7 @@ class CategorySelect(discord.ui.Select):
             return
 
         new_category = self.values[0]
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
-            async with db.execute("PRAGMA table_info(cases)") as cursor:
-                cols = [c[1] for c in await cursor.fetchall()]
-                if "description" not in cols:
-                    await db.execute("ALTER TABLE cases ADD COLUMN description TEXT")
-                    await db.commit()
-
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT currency_symbol FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 symbol = row[0] if row else "🪙"
@@ -716,7 +710,7 @@ class Cases(commands.Cog):
     @app_commands.command(name="cases", description="Посмотреть доступные кейсы")
     async def cases(self, interaction: discord.Interaction):
         await interaction.response.defer()
-        async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("PRAGMA table_info(cases)") as cursor:
                 cols = [c[1] for c in await cursor.fetchall()]
                 if "category" not in cols:

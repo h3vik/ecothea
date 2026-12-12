@@ -7,7 +7,7 @@ import io
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from datetime import datetime
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 LUDIK_ROLE_ID = 1575241609019265186
 
@@ -287,7 +287,7 @@ class TicTacToePvPView(discord.ui.View):
         for child in self.children:
             child.disabled = True
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             if winner == "X":
                 await db.execute(
                     """
@@ -338,7 +338,7 @@ class TicTacToePvPView(discord.ui.View):
             child.disabled = True
 
         try:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute(
                     "UPDATE users SET balance = balance + ? WHERE user_id = ?",
                     (self.bet, self.p1.id)
@@ -435,7 +435,7 @@ class ChallengeView(discord.ui.View):
         await interaction.response.defer()
         p1, p2 = self.challenger, self.opponent
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             today_str = datetime.now().strftime("%Y-%m-%d")
 
             async with db.execute(

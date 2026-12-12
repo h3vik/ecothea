@@ -3,7 +3,7 @@ import discord
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 
 def _format_remaining(seconds: float) -> str:
@@ -44,7 +44,7 @@ class BoostSettingsModal(discord.ui.Modal, title="Настройки благо�
             await interaction.response.send_message("❌ Значения должны быть числами!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute(
                 """UPDATE settings SET boost_mult_min = ?, boost_multiplier = ?, boost_duration = ?, 
                    donate_min_amount = ?, donate_max_amount = ? WHERE id = 1""",
@@ -79,7 +79,7 @@ class ChatSettingsModal(discord.ui.Modal, title="Настройки наград
             await interaction.response.send_message("❌ Все значения должны быть числами!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("UPDATE settings SET chat_min_reward = ?, chat_max_reward = ?, chat_cooldown = ? WHERE id = 1", (min_r, max_r, cd))
             await db.commit()
 
@@ -111,7 +111,7 @@ class WorkSettingsModal(discord.ui.Modal, title="Настройки команд
             await interaction.response.send_message("❌ Все значения должны быть целыми числами!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("""UPDATE settings SET work_reward = ?, work_min_percent = ?, work_max_percent = ?, work_lucky_chance = ?, work_lucky_multiplier = ? WHERE id = 1""", (work, min_p, max_p, lucky, mult))
             await db.commit()
 
@@ -127,7 +127,7 @@ class SettingsModal(discord.ui.Modal, title="Настройки валюты"):
         self.add_item(self.symbol_input)
 
     async def on_submit(self, interaction: discord.Interaction):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("UPDATE settings SET currency_name = ?, currency_symbol = ? WHERE id = 1", (self.name_input.value, self.symbol_input.value))
             await db.commit()
         await interaction.response.send_message("✅ Валюта изменена!", ephemeral=True)
@@ -151,7 +151,7 @@ class VoiceSettingsModal(discord.ui.Modal, title="Настройки награ�
             await interaction.response.send_message("❌ Все значения должны быть числами!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("PRAGMA table_info(settings)") as cursor:
                 columns = [col[1] for col in await cursor.fetchall()]
                 if "voice_reward_amount" not in columns:
@@ -172,35 +172,35 @@ class SettingsView(discord.ui.View):
 
     @discord.ui.button(label="Валюта", style=discord.ButtonStyle.primary, emoji="🪙", row=0)
     async def edit_currency(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT currency_name, currency_symbol FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 await interaction.response.send_modal(SettingsModal(row[0], row[1]))
 
     @discord.ui.button(label="Команда /work", style=discord.ButtonStyle.success, emoji="💼", row=0)
     async def edit_work(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT work_reward, work_min_percent, work_max_percent, work_lucky_chance, work_lucky_multiplier FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 await interaction.response.send_modal(WorkSettingsModal(row[0], row[1], row[2], row[3], row[4]))
 
     @discord.ui.button(label="Активность в чате", style=discord.ButtonStyle.secondary, emoji="💬", row=1)
     async def edit_chat(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT chat_min_reward, chat_max_reward, chat_cooldown FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 await interaction.response.send_modal(ChatSettingsModal(row[0], row[1], row[2]))
 
     @discord.ui.button(label="Благословение", style=discord.ButtonStyle.danger, emoji="✨", row=1)
     async def edit_boost(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT boost_mult_min, boost_multiplier, boost_duration, donate_min_amount, donate_max_amount FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 await interaction.response.send_modal(BoostSettingsModal(row[0], row[1], row[2], row[3], row[4]))
 
     @discord.ui.button(label="Войс", style=discord.ButtonStyle.secondary, emoji="🎙️", row=2)
     async def edit_voice(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("PRAGMA table_info(settings)") as cursor:
                 columns = [col[1] for col in await cursor.fetchall()]
                 if "voice_reward_amount" not in columns:
@@ -249,7 +249,7 @@ class Admin(commands.Cog):
         column = "bank_balance" if selected_target == "bank" else "balance"
         place_name = "Банк" if selected_target == "bank" else "Кошелёк"
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute(f"SELECT {column} FROM users WHERE user_id = ?", (member.id,)) as cursor:
                 row = await cursor.fetchone()
             if row is None:
@@ -281,7 +281,7 @@ class Admin(commands.Cog):
     @app_commands.describe(member="Игрок, с которого нужно снять множитель")
     @app_commands.default_permissions(administrator=True)
     async def removemult(self, interaction: discord.Interaction, member: discord.Member):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("PRAGMA table_info(users)") as cursor:
                 columns = [col[1] for col in await cursor.fetchall()]
             if "donate_boost_mult" not in columns:
@@ -335,7 +335,7 @@ class Admin(commands.Cog):
         role_mult = 100
         best_role_name = None
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("PRAGMA table_info(users)") as cursor:
                 u_cols = [col[1] for col in await cursor.fetchall()]
             if "donate_boost_mult" not in u_cols:

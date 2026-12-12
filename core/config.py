@@ -27,6 +27,11 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "economy.db"
 STREAKS_DB_PATH = DATA_DIR / "streaks.db"  # БД стрик-бота (пока не используем, но путь фиксируем)
 
+# 🚀 Сколько секунд SQLite ждёт освобождения блокировки перед DatabaseError.
+# По умолчанию у sqlite3 timeout=5.0, из-за чего под нагрузкой (400+ юзеров)
+# команда падала раньше 3-секундного окна Discord на interaction.
+DB_TIMEOUT = float(os.getenv("DB_TIMEOUT", 30.0))
+
 # --- КОНСТАНТЫ ЭКОНОМИКИ (базовые) ---
 DEFAULT_CURRENCY_NAME = "Ала-коины"
 DEFAULT_CURRENCY_SYMBOL = "<:coin:1437035174507581552>"

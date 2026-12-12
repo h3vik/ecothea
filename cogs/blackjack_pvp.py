@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from datetime import datetime
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 LUDIK_ROLE_ID = 1575241609019265186
 
@@ -248,7 +248,7 @@ class BlackjackPvPView(discord.ui.View):
         p2_score = calculate_score(self.p2_hand)
 
         if p1_score > 21 and p2_score > 21:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p1.id))
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p2.id))
                 await db.commit()
@@ -256,21 +256,21 @@ class BlackjackPvPView(discord.ui.View):
             color = discord.Color.light_grey()
 
         elif p1_score > 21:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
                 await db.commit()
             text = f"{self.p2.display_name} забирает банк!"
             color = discord.Color.green()
 
         elif p2_score > 21:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p1.id))
                 await db.commit()
             text = f"{self.p1.display_name} забирает банк!"
             color = discord.Color.green()
 
         elif p1_score == 21 and p2_score == 21:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p1.id))
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p2.id))
                 await db.commit()
@@ -278,35 +278,35 @@ class BlackjackPvPView(discord.ui.View):
             color = discord.Color.light_grey()
 
         elif p1_score == 21:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p1.id))
                 await db.commit()
             text = f"{self.p1.display_name} собрал Блэкджек и забирает банк!"
             color = discord.Color.green()
 
         elif p2_score == 21:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
                 await db.commit()
             text = f"{self.p2.display_name} собрал Блэкджек и забирает банк!"
             color = discord.Color.green()
 
         elif p1_score > p2_score:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p1.id))
                 await db.commit()
             text = f"{self.p1.display_name} побеждает! ({p1_score} против {p2_score})"
             color = discord.Color.green()
 
         elif p2_score > p1_score:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
                 await db.commit()
             text = f"{self.p2.display_name} побеждает! ({p2_score} против {p1_score})"
             color = discord.Color.green()
 
         else:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p1.id))
                 await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p2.id))
                 await db.commit()
@@ -401,7 +401,7 @@ class BlackjackPvPView(discord.ui.View):
         self.finished = True
 
         try:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute(
                     "UPDATE users SET balance = balance + ? WHERE user_id = ?",
                     (self.bet, self.p1.id)
@@ -508,7 +508,7 @@ class ChallengeView(discord.ui.View):
         await interaction.response.defer()
         p1, p2 = self.challenger, self.opponent
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             today_str = datetime.now().strftime("%Y-%m-%d")
 
             async with db.execute(

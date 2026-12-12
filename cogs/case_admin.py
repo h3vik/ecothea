@@ -2,7 +2,7 @@ import discord
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 
 # --- МОДАЛКА ДЛЯ СОЗДАНИЯ КЕЙСА ---
@@ -24,14 +24,7 @@ class AddCaseModal(discord.ui.Modal, title="Создать новый кейс")
             await interaction.response.send_message("❌ Проверь числа!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
-            async with db.execute("PRAGMA table_info(cases)") as cursor:
-                cols = [c[1] for c in await cursor.fetchall()]
-                if "category" not in cols:
-                    await db.execute("ALTER TABLE cases ADD COLUMN category TEXT DEFAULT 'base'")
-                if "description" not in cols:
-                    await db.execute("ALTER TABLE cases ADD COLUMN description TEXT")
-
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             try:
                 await db.execute(
                     "INSERT INTO cases (name, price, image_url, req_key_id, category) VALUES (?, ?, ?, ?, ?)",
@@ -59,7 +52,7 @@ class CreateKeyModal(discord.ui.Modal, title="Создать ключ"):
             await interaction.response.send_message("❌ Цена должна быть числом!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             try:
                 await db.execute(
                     "INSERT INTO shop_items (name, price, image_url, is_key, message) VALUES (?, ?, ?, 1, ?)",
@@ -88,7 +81,7 @@ class JackpotConfigModal(discord.ui.Modal, title="Настройки Джекп�
             await interaction.response.send_message("❌ Проверь числа!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute(
                 "UPDATE settings SET jackpot_chance = ?, jackpot_min = ?, jackpot_role_id = ? WHERE id = 1",
                 (jp_chance, jp_min, jp_role)
@@ -110,7 +103,7 @@ class ActiveCaseSettingsModal(discord.ui.Modal, title="Настройки кей
             await interaction.response.send_message("❌ Проверь числа!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("UPDATE settings SET chat_case_chance = ?, chat_case_id = ? WHERE id = 1", (chance_val, c_id))
             await db.commit()
         await interaction.response.send_message(f"✅ Шанс: {chance_val}%, ID кейса: {c_id}", ephemeral=True)
@@ -136,7 +129,7 @@ class EditCaseDescriptionModal(discord.ui.Modal):
     async def on_submit(self, interaction: discord.Interaction):
         new_desc = self.description_input.value.strip() or None
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("PRAGMA table_info(cases)") as cursor:
                 cols = [c[1] for c in await cursor.fetchall()]
                 if "description" not in cols:
@@ -175,7 +168,7 @@ class SelectCaseForReward(discord.ui.Select):
         elif self.reward_type == "buff":
             await interaction.response.send_modal(AddBuffRewardModal(case_id, case_name))
         elif self.reward_type == "description":
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 async with db.execute("PRAGMA table_info(cases)") as cursor:
                     cols = [c[1] for c in await cursor.fetchall()]
                     if "description" not in cols:
@@ -248,7 +241,7 @@ class AddMoneyRewardModal(discord.ui.Modal, title="Добавить ДЕНЬГИ
         except ValueError:
             await interaction.response.send_message("❌ Числа!", ephemeral=True)
             return
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT SUM(weight) FROM case_items WHERE case_id = ?", (self.case_id,)) as cursor:
                 curr = (await cursor.fetchone())[0] or 0
             if curr + c_weight > 100:
@@ -277,7 +270,7 @@ class AddRoleRewardModal(discord.ui.Modal, title="Добавить РОЛЬ"):
         except ValueError:
             await interaction.response.send_message("❌ Числа!", ephemeral=True)
             return
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT SUM(weight) FROM case_items WHERE case_id = ?", (self.case_id,)) as cursor:
                 curr = (await cursor.fetchone())[0] or 0
             if curr + c_weight > 100:
@@ -312,7 +305,7 @@ class AddBuffRewardModal(discord.ui.Modal, title="Добавить БАФФ"):
         except ValueError:
             await interaction.response.send_message("❌ Числа!", ephemeral=True)
             return
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT SUM(weight) FROM case_items WHERE case_id = ?", (self.case_id,)) as cursor:
                 curr = (await cursor.fetchone())[0] or 0
             if curr + c_weight > 100:
@@ -350,7 +343,7 @@ class AddShopItemRewardModal(discord.ui.Modal):
             await interaction.response.send_message("❌ Шанс должен быть положительным целым числом!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT id, name FROM shop_items WHERE id = ?", (self.shop_item_id,)) as cursor:
                 item_row = await cursor.fetchone()
             if not item_row:
@@ -384,7 +377,7 @@ class ClearRewardsModal(discord.ui.Modal, title="Очистить награды
             c_id = int(self.case_id.value)
         except ValueError:
             return
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("DELETE FROM case_items WHERE case_id = ?", (c_id,))
             await db.commit()
         await interaction.response.send_message(f"✅ Награды кейса {c_id} удалены!", ephemeral=True)
@@ -398,7 +391,7 @@ class DeleteCaseModal(discord.ui.Modal, title="Удалить кейс"):
             c_id = int(self.case_id.value)
         except ValueError:
             return
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("DELETE FROM case_items WHERE case_id = ?", (c_id,))
             await db.execute("DELETE FROM cases WHERE id = ?", (c_id,))
             await db.commit()
@@ -445,7 +438,7 @@ class CaseAdminView(discord.ui.View):
 
     @discord.ui.button(label="Добавить Предмет", style=discord.ButtonStyle.secondary, emoji="🎒", row=3)
     async def add_item(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT id, name, price FROM shop_items ORDER BY id ASC") as cursor:
                 shop_items = await cursor.fetchall()
             async with db.execute("SELECT id, name, price FROM cases ORDER BY id ASC") as cursor:
@@ -476,7 +469,7 @@ class CaseAdminView(discord.ui.View):
         await interaction.response.send_modal(DeleteCaseModal())
 
     async def show_selector(self, interaction: discord.Interaction, reward_type: str):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT id, name, price FROM cases ORDER BY id ASC") as cursor:
                 cases = await cursor.fetchall()
         if not cases:

@@ -6,7 +6,7 @@ import random
 import uuid
 import time
 from datetime import datetime, timedelta
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 COLOR_DAILY = discord.Color.blue()
 COLOR_WEEKLY = discord.Color.purple()
@@ -19,7 +19,7 @@ BANNER_MONTHLY = "https://cdn.discordapp.com/attachments/1570000999060607036/157
 
 
 async def send_quest_completed_dm(bot: commands.Bot, user_id: int, quest_title: str, reward_text: str):
-    async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
         async with db.execute("SELECT COALESCE(notify_quests, 0) FROM users WHERE user_id = ?", (user_id,)) as cursor:
             row = await cursor.fetchone()
             if not row or row[0] != 1:
@@ -97,7 +97,7 @@ class ClaimQuestButton(discord.ui.Button):
         if not await _ensure_quest_owner(interaction, owner_id):
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute(
                 "SELECT is_completed FROM user_quests WHERE id = ? AND user_id = ?",
                 (self.quest_id, interaction.user.id)
@@ -194,7 +194,7 @@ class ToggleNotifyButton(discord.ui.Button):
         if not await _ensure_quest_owner(interaction, owner_id):
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (self.user_id,))
             async with db.execute("SELECT COALESCE(notify_quests, 0) FROM users WHERE user_id = ?", (self.user_id,)) as cursor:
                 row = await cursor.fetchone()
@@ -291,7 +291,7 @@ class Quests(commands.Cog):
         now = datetime.now()
         today, current_week, current_month = now.strftime("%Y-%m-%d"), now.strftime("%Y-W%W"), now.strftime("%Y-%m")
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("PRAGMA table_info(user_quests)") as cursor:
                 columns = [col[1] for col in await cursor.fetchall()]
                 if "template_id" not in columns:

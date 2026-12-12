@@ -1,13 +1,13 @@
 import aiosqlite
 import logging
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 log = logging.getLogger("ecothea.db")
 
 async def init_db():
     log.info("Инициализация базы данных...")
     
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
         # 🚀 ОПТИМИЗАЦИЯ: WAL-режим для предотвращения блокировок при 400+ людях
         await db.execute("PRAGMA journal_mode=WAL;")
         await db.execute("PRAGMA synchronous=NORMAL;")
@@ -107,7 +107,8 @@ async def init_db():
                 price INTEGER,
                 image_url TEXT,
                 req_key_id INTEGER DEFAULT NULL,
-                category TEXT DEFAULT 'base'
+                category TEXT DEFAULT 'base',
+                description TEXT DEFAULT ''
             )
         """)
 
@@ -129,6 +130,20 @@ async def init_db():
             CREATE TABLE IF NOT EXISTS jackpot (
                 id INTEGER PRIMARY KEY DEFAULT 1,
                 amount INTEGER DEFAULT 1000
+            )
+        """)
+
+        # 🚀 ОБЩИЙ ФОНД СЕРВЕРА (раньше создавалась только в cogs/economy.py,
+        # поэтому на чистой установке /admin падал в дефолты, пока ког не отработает)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS server_fund (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                current_amount INTEGER DEFAULT 0,
+                goal_amount INTEGER DEFAULT 100000,
+                bonus_mult INTEGER DEFAULT 150,
+                duration_hours INTEGER DEFAULT 6,
+                mult_label TEXT DEFAULT '1.5x',
+                buff_until REAL DEFAULT 0
             )
         """)
 
@@ -232,6 +247,12 @@ async def init_db():
             if "total_bj_played" not in columns: await db.execute("ALTER TABLE users ADD COLUMN total_bj_played INTEGER DEFAULT 0")
             if "total_ttt_played" not in columns: await db.execute("ALTER TABLE users ADD COLUMN total_ttt_played INTEGER DEFAULT 0")
             if "total_pvp_played" not in columns: await db.execute("ALTER TABLE users ADD COLUMN total_pvp_played INTEGER DEFAULT 0")
+            # 🚀 СТАТИСТИКА, КОТОРУЮ ЧИТАЮТ /balance И /cases
+            # (раньше не создавалась нигде: колонка жила только в ручной БД)
+            if "cases_opened" not in columns: await db.execute("ALTER TABLE users ADD COLUMN cases_opened INTEGER DEFAULT 0")
+            if "jackpots_won" not in columns: await db.execute("ALTER TABLE users ADD COLUMN jackpots_won INTEGER DEFAULT 0")
+            # 🚀 ЗОЛОТОЙ БОУСТ БЕГЛЯКА (читается в /balance, писался только ког'ом)
+            if "beggar_golden_boost_until" not in columns: await db.execute("ALTER TABLE users ADD COLUMN beggar_golden_boost_until REAL DEFAULT 0")
 
         async with db.execute("PRAGMA table_info(settings)") as cursor:
             columns = [col[1] for col in await cursor.fetchall()]
@@ -273,6 +294,11 @@ async def init_db():
             # 🚀 ДЛЯ КЕЙСОВ ЗА АКТИВНОСТЬ (ЕСЛИ НУЖНО)
             if "chat_case_chance" not in columns: await db.execute("ALTER TABLE settings ADD COLUMN chat_case_chance REAL DEFAULT 2.0")
             if "chat_case_id" not in columns: await db.execute("ALTER TABLE settings ADD COLUMN chat_case_id INTEGER")
+            
+            # 🚀 ГОЛОСОВОЙ РЕЙД (НАСТРОЙКИ ХРАНЯТ В SETTINGS)
+            # читается voice-когом; на чистой установке колонки не было нигде
+            if "voice_reward_amount" not in columns: await db.execute("ALTER TABLE settings ADD COLUMN voice_reward_amount INTEGER DEFAULT 300")
+            if "voice_reward_interval" not in columns: await db.execute("ALTER TABLE settings ADD COLUMN voice_reward_interval INTEGER DEFAULT 600")
                 
         async with db.execute("PRAGMA table_info(user_quests)") as cursor:
             columns = [col[1] for col in await cursor.fetchall()]
@@ -299,6 +325,8 @@ async def init_db():
             columns = [col[1] for col in await cursor.fetchall()]
             if "req_key_id" not in columns: await db.execute("ALTER TABLE cases ADD COLUMN req_key_id INTEGER DEFAULT NULL")
             if "category" not in columns: await db.execute("ALTER TABLE cases ADD COLUMN category TEXT DEFAULT 'base'")
+            # 🚀 ОПИСАНИЕ КЕЙСА (читалось в cogs/cases.py, но в схеме не было)
+            if "description" not in columns: await db.execute("ALTER TABLE cases ADD COLUMN description TEXT DEFAULT ''")
 
         async with db.execute("PRAGMA table_info(shop_items)") as cursor:
             columns = [col[1] for col in await cursor.fetchall()]

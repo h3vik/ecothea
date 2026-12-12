@@ -2,7 +2,7 @@ import discord
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 
 class BlackjackSettingsModal(discord.ui.Modal, title="Настройки Соло Блэкджека"):
@@ -24,7 +24,7 @@ class BlackjackSettingsModal(discord.ui.Modal, title="Настройки Сол�
             await interaction.response.send_message("❌ Все значения должны быть числами!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute(
                 "UPDATE settings SET bj_min_bet = ?, bj_max_bet = ?, bj_daily_limit = ? WHERE id = 1",
                 (min_b, max_b, limit)
@@ -52,7 +52,7 @@ class TicTacToeSettingsModal(discord.ui.Modal, title="Настройки Сол�
             await interaction.response.send_message("❌ Все значения должны быть числами!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute(
                 "UPDATE settings SET ttt_min_bet = ?, ttt_max_bet = ?, ttt_daily_limit = ? WHERE id = 1",
                 (min_b, max_b, limit)
@@ -80,7 +80,7 @@ class BjPvPSettingsModal(discord.ui.Modal, title="Настройки PvP Блэ�
             await interaction.response.send_message("❌ Значения должны быть числами!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute(
                 "UPDATE settings SET bj_pvp_min_bet = ?, bj_pvp_max_bet = ?, bj_pvp_daily_limit = ? WHERE id = 1",
                 (min_b, max_b, limit)
@@ -108,7 +108,7 @@ class TttPvPSettingsModal(discord.ui.Modal, title="Настройки PvP Кре
             await interaction.response.send_message("❌ Значения должны быть числами!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute(
                 "UPDATE settings SET ttt_pvp_min_bet = ?, ttt_pvp_max_bet = ?, ttt_pvp_daily_limit = ? WHERE id = 1",
                 (min_b, max_b, limit)
@@ -136,7 +136,7 @@ class RouletteSettingsModal(discord.ui.Modal, title="Настройки Руле
             await interaction.response.send_message("❌ Значения должны быть числами!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute(
                 "UPDATE settings SET roulette_min_bet = ?, roulette_max_bet = ?, roulette_daily_limit = ? WHERE id = 1",
                 (min_b, max_b, limit)
@@ -172,7 +172,7 @@ class CoinflipSettingsModal(discord.ui.Modal, title="Настройки Моне
             await interaction.response.send_message("❌ Минимальная ставка не может быть больше максимальной!", ephemeral=True)
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute(
                 "UPDATE settings SET coinflip_min_bet = ?, coinflip_max_bet = ?, coinflip_daily_limit = ? WHERE id = 1",
                 (min_b, max_b, limit)
@@ -190,42 +190,42 @@ class GameConfigView(discord.ui.View):
 
     @discord.ui.button(label="Соло БЖ", style=discord.ButtonStyle.primary, emoji="🃏", row=0)
     async def edit_blackjack(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT bj_min_bet, bj_max_bet, bj_daily_limit FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 await interaction.response.send_modal(BlackjackSettingsModal(row[0], row[1], row[2]))
 
     @discord.ui.button(label="Соло ТТТ", style=discord.ButtonStyle.success, emoji="❌", row=0)
     async def edit_tictactoe(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT ttt_min_bet, ttt_max_bet, ttt_daily_limit FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 await interaction.response.send_modal(TicTacToeSettingsModal(row[0], row[1], row[2]))
 
     @discord.ui.button(label="PvP БЖ", style=discord.ButtonStyle.primary, emoji="⚔️", row=1)
     async def edit_bj_pvp(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT bj_pvp_min_bet, bj_pvp_max_bet, bj_pvp_daily_limit FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 await interaction.response.send_modal(BjPvPSettingsModal(row[0], row[1], row[2]))
 
     @discord.ui.button(label="PvP ТТТ", style=discord.ButtonStyle.success, emoji="⚔️", row=1)
     async def edit_ttt_pvp(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT ttt_pvp_min_bet, ttt_pvp_max_bet, ttt_pvp_daily_limit FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 await interaction.response.send_modal(TttPvPSettingsModal(row[0], row[1], row[2]))
 
     @discord.ui.button(label="Рулетка", style=discord.ButtonStyle.danger, emoji="🎡", row=1)
     async def edit_roulette(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT roulette_min_bet, roulette_max_bet, roulette_daily_limit FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 await interaction.response.send_modal(RouletteSettingsModal(row[0], row[1], row[2]))
 
     @discord.ui.button(label="Монетка", style=discord.ButtonStyle.secondary, emoji="🪙", row=2)
     async def edit_coinflip(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT coinflip_min_bet, coinflip_max_bet, coinflip_daily_limit FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 if not row:

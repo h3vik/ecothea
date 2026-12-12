@@ -9,7 +9,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 LUDIK_ROLE_ID = 1575241609019265186
 
@@ -328,7 +328,7 @@ class TicTacToeView(discord.ui.View):
         for child in self.children:
             child.disabled = True
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute(
                 "SELECT balance FROM users WHERE user_id = ?",
                 (self.player.id,)
@@ -379,7 +379,7 @@ class TicTacToeView(discord.ui.View):
             child.disabled = True
 
         try:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute(
                     "UPDATE users SET balance = balance + ? WHERE user_id = ?",
                     (self.bet, self.player.id)
@@ -419,7 +419,7 @@ class Games(commands.Cog):
 
         await interaction.response.defer()
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT currency_symbol, ttt_min_bet, ttt_max_bet, ttt_daily_limit FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 symbol, min_bet, max_bet, daily_limit = row

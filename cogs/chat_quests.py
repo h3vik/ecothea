@@ -2,7 +2,7 @@ import discord
 from discord.ext import commands
 import aiosqlite
 from datetime import datetime
-from core.config import DB_PATH
+from core.config import DB_PATH, DB_TIMEOUT
 
 class ChatQuests(commands.Cog):
     def __init__(self, bot):
@@ -20,7 +20,7 @@ class ChatQuests(commands.Cog):
         user_id = message.author.id
         today = datetime.now().strftime("%Y-%m-%d")
 
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             # --- АВТОМИГРАЦИЯ (Добавляем колонку channel_id, если её нет) ---
             async with db.execute("PRAGMA table_info(user_quests)") as cursor:
                 columns = [col[1] for col in await cursor.fetchall()]

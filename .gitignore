@@ -25,3 +25,8 @@ logs/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Черновики/артефакты аудита схемы
+_audit_out.txt
+_tmpdata/
+_*.py
