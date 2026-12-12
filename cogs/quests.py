@@ -1,5 +1,5 @@
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 from discord import app_commands
 import aiosqlite
 import random
@@ -281,62 +281,94 @@ class QuestView(discord.ui.LayoutView):
         self.add_item(discord.ui.Container(*components, accent_colour=self.accent_color))
 
 
+async def ensure_quest_rows(db, user_id: int):
+    """Гарантирует, что у игрока есть актуальные квесты на все периоды.
+
+    Вызывается и из слеш-команды /quests, и из фонового цикла кога,
+    чтобы прогресс квестов отслеживался автоматически — без первого
+    запуска команды игроком.
+    """
+    now = datetime.now()
+    today, current_week, current_month = now.strftime("%Y-%m-%d"), now.strftime("%Y-W%W"), now.strftime("%Y-%m")
+
+    async with db.execute("PRAGMA table_info(user_quests)") as cursor:
+        columns = [col[1] for col in await cursor.fetchall()]
+        if "template_id" not in columns:
+            await db.execute("ALTER TABLE user_quests ADD COLUMN template_id INTEGER DEFAULT NULL")
+        if "channel_id" not in columns:
+            await db.execute("ALTER TABLE user_quests ADD COLUMN channel_id INTEGER DEFAULT NULL")
+        if "is_golden" not in columns:
+            await db.execute("ALTER TABLE user_quests ADD COLUMN is_golden INTEGER DEFAULT 0")
+    await db.commit()
+
+    await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (user_id,))
+
+    await db.execute("DELETE FROM user_quests WHERE user_id = ? AND period = 'daily' AND last_reset != ?", (user_id, today))
+    await db.execute("DELETE FROM user_quests WHERE user_id = ? AND period = 'weekly' AND last_reset != ?", (user_id, current_week))
+    await db.execute("DELETE FROM user_quests WHERE user_id = ? AND period = 'monthly' AND last_reset != ?", (user_id, current_month))
+
+    for period, count_needed, curr_reset in [("daily", 3, today), ("weekly", 2, current_week), ("monthly", 1, current_month)]:
+        async with db.execute("SELECT COUNT(*) FROM user_quests WHERE user_id = ? AND period = ?", (user_id, period)) as cursor:
+            count = (await cursor.fetchone())[0]
+
+        if count == 0:
+            async with db.execute("PRAGMA table_info(quest_templates)") as cursor:
+                columns = [col[1] for col in await cursor.fetchall()]
+                if "channel_id" not in columns:
+                    await db.execute("ALTER TABLE quest_templates ADD COLUMN channel_id INTEGER DEFAULT NULL")
+                    await db.commit()
+
+            async with db.execute("SELECT id, quest_type, min_target, max_target, reward_min, reward_max, reward_role_id, channel_id FROM quest_templates WHERE period = ?", (period,)) as t_cursor:
+                templates = await t_cursor.fetchall()
+            if templates:
+                for t in random.sample(templates, min(count_needed, len(templates))):
+                    t_id, q_type, min_t, max_t, r_min, r_max, r_id, ch_id = t
+                    target = random.randint(min_t, max_t)
+                    reward = random.randint(r_min, r_max) if not r_id else 0
+
+                    await db.execute("INSERT INTO user_quests (user_id, quest_type, target, reward, reward_role_id, period, last_reset, channel_id, template_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (user_id, q_type, target, reward, r_id, period, curr_reset, ch_id, t_id))
+
+    await db.commit()
+
+
 class Quests(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self.quest_sync_loop.start()
+
+    def cog_unload(self):
+        self.quest_sync_loop.cancel()
+
+    @tasks.loop(minutes=5)
+    async def quest_sync_loop(self):
+        await self.bot.wait_until_ready()
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+            async with db.execute("SELECT user_id FROM users") as cursor:
+                user_ids = [row[0] for row in await cursor.fetchall()]
+            for user_id in user_ids:
+                try:
+                    await ensure_quest_rows(db, user_id)
+                except Exception:
+                    continue
+
+    @quest_sync_loop.error
+    async def quest_sync_loop_error(self, error):
+        print(f"Quests sync loop error: {error!r}")
 
     @app_commands.command(name="quests", description="Посмотреть свои квесты")
     async def quests(self, interaction: discord.Interaction):
         user_id = interaction.user.id
-        now = datetime.now()
-        today, current_week, current_month = now.strftime("%Y-%m-%d"), now.strftime("%Y-W%W"), now.strftime("%Y-%m")
 
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            async with db.execute("PRAGMA table_info(user_quests)") as cursor:
-                columns = [col[1] for col in await cursor.fetchall()]
-                if "template_id" not in columns:
-                    await db.execute("ALTER TABLE user_quests ADD COLUMN template_id INTEGER DEFAULT NULL")
-                if "channel_id" not in columns:
-                    await db.execute("ALTER TABLE user_quests ADD COLUMN channel_id INTEGER DEFAULT NULL")
-                if "is_golden" not in columns:
-                    await db.execute("ALTER TABLE user_quests ADD COLUMN is_golden INTEGER DEFAULT 0")
-                await db.commit()
+            await ensure_quest_rows(db, user_id)
 
             async with db.execute("SELECT currency_symbol FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 symbol = row[0] if row else "🪙"
 
-            await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (user_id,))
             async with db.execute("SELECT COALESCE(notify_quests, 0) FROM users WHERE user_id = ?", (user_id,)) as cursor:
                 row = await cursor.fetchone()
                 notify_enabled = bool(row[0]) if row else False
-
-            await db.execute("DELETE FROM user_quests WHERE user_id = ? AND period = 'daily' AND last_reset != ?", (user_id, today))
-            await db.execute("DELETE FROM user_quests WHERE user_id = ? AND period = 'weekly' AND last_reset != ?", (user_id, current_week))
-            await db.execute("DELETE FROM user_quests WHERE user_id = ? AND period = 'monthly' AND last_reset != ?", (user_id, current_month))
-
-            for period, count_needed, curr_reset in [("daily", 3, today), ("weekly", 2, current_week), ("monthly", 1, current_month)]:
-                async with db.execute("SELECT COUNT(*) FROM user_quests WHERE user_id = ? AND period = ?", (user_id, period)) as cursor:
-                    count = (await cursor.fetchone())[0]
-
-                if count == 0:
-                    async with db.execute("PRAGMA table_info(quest_templates)") as cursor:
-                        columns = [col[1] for col in await cursor.fetchall()]
-                        if "channel_id" not in columns:
-                            await db.execute("ALTER TABLE quest_templates ADD COLUMN channel_id INTEGER DEFAULT NULL")
-                            await db.commit()
-
-                    async with db.execute("SELECT id, quest_type, min_target, max_target, reward_min, reward_max, reward_role_id, channel_id FROM quest_templates WHERE period = ?", (period,)) as t_cursor:
-                        templates = await t_cursor.fetchall()
-                    if templates:
-                        for t in random.sample(templates, min(count_needed, len(templates))):
-                            t_id, q_type, min_t, max_t, r_min, r_max, r_id, ch_id = t
-                            target = random.randint(min_t, max_t)
-                            reward = random.randint(r_min, r_max) if not r_id else 0
-
-                            await db.execute("INSERT INTO user_quests (user_id, quest_type, target, reward, reward_role_id, period, last_reset, channel_id, template_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (user_id, q_type, target, reward, r_id, period, curr_reset, ch_id, t_id))
-
-            await db.commit()
 
             async with db.execute("""
                 SELECT u.id, u.quest_type, u.progress, u.target, u.is_completed, u.reward, u.reward_role_id, u.period, t.title, t.description, u.channel_id
