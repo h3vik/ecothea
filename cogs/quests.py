@@ -183,7 +183,7 @@ class QuestPageButton(discord.ui.Button):
 
 class ToggleNotifyButton(discord.ui.Button):
     def __init__(self, user_id, is_enabled, quests_data, symbol, current_page):
-        label = "🔕 Отключить уведомления в ЛС" if is_enabled else "🔔 Включить уведомления в ЛС"
+        label = "🔕 Отключить уведомления" if is_enabled else "🔔 Включить уведомления о выполнении"
         style = discord.ButtonStyle.secondary if is_enabled else discord.ButtonStyle.success
         unique_id = str(uuid.uuid4())
         super().__init__(style=style, label=label, custom_id=f"toggle_notify_{user_id}_{unique_id}")
@@ -205,9 +205,9 @@ class ToggleNotifyButton(discord.ui.Button):
             await db.commit()
 
         if new_state == 1:
-            msg = "✅ Уведомления включены! Бот будет присылать вам в ЛС сообщения о выполненных квестах."
+            msg = "✅ Уведомления включены! Бот будет присылать вам сообщения выполненных квестах."
         else:
-            msg = "🔕 Уведомления отключены. Теперь бот не будет вам писать в ЛС."
+            msg = "🔕 Уведомления отключены. Теперь бот не будет вам писать о выполнении квестов."
 
         new_view = QuestView(self.quests_data, self.symbol, self.user_id, bool(new_state), current_page=self.current_page)
         await interaction.response.edit_message(view=new_view)
