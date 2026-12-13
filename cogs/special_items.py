@@ -512,19 +512,16 @@ class SpecialItems(commands.Cog):
                 await db.commit()
 
             sprite_note = (
-                f"
-Спрайт сохранён: `assets/special_items/{clean_id}/level_1.png`"
+                f"\nСпрайт сохранён: `assets/special_items/{clean_id}/level_1.png`"
                 if sprite is not None
                 else ""
             )
-            await interaction.edit_original_response(
-                content=(
-                    f"Предмет **{final_name}** (`{clean_id}`) сохранён в каталоге.
-"
-                    f"Макс. уровень: **{final_max}**, базовая цена: **{final_cost:,}** (×{final_mult}), "
-                    f"эффект: `{final_tpl}` (шаг `{final_eff}`).{sprite_note}"
-                ).replace(",", " ")
-            )
+            msg = (
+                f"Предмет **{final_name}** (`{clean_id}`) сохранён в каталоге.\n"
+                f"Макс. уровень: **{final_max}**, базовая цена: **{final_cost:,}** (×{final_mult}), "
+                f"эффект: `{final_tpl}` (шаг `{final_eff}`).{sprite_note}"
+            ).replace(",", " ")
+            await interaction.edit_original_response(content=msg)
             return
 
         if action.value == "grant":
