@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from core.config import DB_PATH, DEFAULT_CURRENCY_SYMBOL, DB_TIMEOUT
+from parasite_system import parasite_manager, PARASITE_ROLE_ID
 
 WORK_JOBS = [
     ("грузчиком в порту Алатеи", "📦"),
@@ -28,9 +29,6 @@ WORK_FAILS = [
 
 VOICE_REWARD_AMOUNT = 300
 VOICE_REWARD_INTERVAL = 600
-
-VICTIM_ID = 743045383764049962
-PARASITE_ROLE_ID = 1575191283243425962
 
 BEGGAR_MAX_DEBT = 1_000_000
 BEGGAR_GOLDEN_CHANCE = 0.5
@@ -119,6 +117,11 @@ class Economy(commands.Cog):
         self.voice_tasks = {}
         self.chat_cooldowns = {}
 
+    async def cog_load(self):
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+            await parasite_manager.ensure_schema(db)
+            await db.commit()
+
     async def _ensure_donate_boost_column(self, db: aiosqlite.Connection):
         async with db.execute("PRAGMA table_info(users)") as cursor:
             columns = [col[1] for col in await cursor.fetchall()]
@@ -126,6 +129,10 @@ class Economy(commands.Cog):
             await db.execute("ALTER TABLE users ADD COLUMN donate_boost_mult INTEGER DEFAULT 0")
         if "beggar_golden_boost_until" not in columns:
             await db.execute("ALTER TABLE users ADD COLUMN beggar_golden_boost_until REAL DEFAULT 0")
+        if "parasite_earned" not in columns:
+            await db.execute("ALTER TABLE users ADD COLUMN parasite_earned INTEGER DEFAULT 0")
+        if "has_parasite_role_ever" not in columns:
+            await db.execute("ALTER TABLE users ADD COLUMN has_parasite_role_ever INTEGER DEFAULT 0")
         await db.commit()
 
     async def _ensure_server_fund(self, db: aiosqlite.Connection):
@@ -313,9 +320,9 @@ class Economy(commands.Cog):
 
         if not had_role and has_role:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                async with db.execute("SELECT 1 FROM users WHERE user_id = ?", (after.id,)) as cursor:
-                    if not await cursor.fetchone():
-                        await db.execute("INSERT INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (after.id,))
+                await self._ensure_donate_boost_column(db)
+                await parasite_manager.mark_owner_ready(db, after.id)
+                await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (after.id,))
                 await db.execute("UPDATE users SET has_parasite_role_ever = 1 WHERE user_id = ?", (after.id,))
                 await db.commit()
 
@@ -330,6 +337,36 @@ class Economy(commands.Cog):
         if (discord.utils.utcnow() - message.author.created_at).total_seconds() < 300:
             return
 
+        await parasite_manager.record_chat_message(message.author.id)
+
+        # Списание Паразита срабатывает на КАЖДОЕ сообщение (база 50..75), без ожидания КД чата
+        chat_payouts = await parasite_manager.collect_payouts(
+            guild=message.guild,
+            source_user_id=message.author.id,
+            base_reward=0,
+            source_type="chat",
+        )
+
+        if chat_payouts:
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+                await self._ensure_donate_boost_column(db)
+                await parasite_manager.ensure_schema(db)
+                for owner_id, share in chat_payouts:
+                    await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (owner_id,))
+                    await db.execute(
+                        """UPDATE users
+                           SET balance = COALESCE(balance, 0) + ?,
+                               parasite_earned = COALESCE(parasite_earned, 0) + ?,
+                               has_parasite_role_ever = 1
+                           WHERE user_id = ?""",
+                        (share, share, owner_id)
+                    )
+                await db.commit()
+
+            for owner_id, share in chat_payouts:
+                if share > 0:
+                    await self.update_quest_progress(owner_id, "earn", amount=share)
+
         user_id = message.author.id
         now = time.time()
         last_chat = self.chat_cooldowns.get(user_id, 0)
@@ -343,24 +380,11 @@ class Economy(commands.Cog):
             multiplier = await self.get_multiplier(message.author, boost_until, settings['boost_mult'], personal_boost_mult)
             reward = (reward * multiplier) // 100
 
-            parasite_share = reward // 2
-            parasites = []
-
-            if message.author.id == VICTIM_ID:
-                parasites = [
-                    m for m in message.guild.members
-                    if any(r.id == PARASITE_ROLE_ID for r in m.roles) and m.id != VICTIM_ID
-                ]
-
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                await db.execute("UPDATE users SET balance = balance + ?, last_chat_reward = ? WHERE user_id = ?", (reward, now, message.author.id))
-
-                if parasites:
-                    for parasite in parasites:
-                        await db.execute(
-                            "UPDATE users SET balance = balance + ?, parasite_earned = parasite_earned + ?, has_parasite_role_ever = 1 WHERE user_id = ?",
-                            (parasite_share, parasite_share, parasite.id)
-                        )
+                await db.execute(
+                    "UPDATE users SET balance = COALESCE(balance, 0) + ?, last_chat_reward = ? WHERE user_id = ?",
+                    (reward, now, message.author.id)
+                )
 
                 if settings['chat_case_id'] and settings['chat_case_chance'] > 0:
                     if random.uniform(0, 100) <= settings['chat_case_chance']:
@@ -388,10 +412,6 @@ class Economy(commands.Cog):
 
             if reward > 0:
                 await self.update_quest_progress(message.author.id, "earn", amount=reward)
-
-            if parasites and parasite_share > 0:
-                for parasite in parasites:
-                    await self.update_quest_progress(parasite.id, "earn", amount=parasite_share)
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
@@ -435,12 +455,35 @@ class Economy(commands.Cog):
                 await asyncio.sleep(interval)
                 continue
 
+            voice_payouts = await parasite_manager.collect_payouts(
+                guild=channel.guild,
+                source_user_id=member.id,
+                base_reward=amount,
+                source_type="voice",
+            )
+
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (amount, member.id))
+                await self._ensure_donate_boost_column(db)
+                await parasite_manager.ensure_schema(db)
+                await db.execute("UPDATE users SET balance = COALESCE(balance, 0) + ? WHERE user_id = ?", (amount, member.id))
+                for owner_id, share in voice_payouts:
+                    await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (owner_id,))
+                    await db.execute(
+                        """UPDATE users
+                           SET balance = COALESCE(balance, 0) + ?,
+                               parasite_earned = COALESCE(parasite_earned, 0) + ?,
+                               has_parasite_role_ever = 1
+                           WHERE user_id = ?""",
+                        (share, share, owner_id)
+                    )
                 await db.commit()
 
             if amount and amount > 0:
                 await self.update_quest_progress(member.id, "earn", amount=amount)
+
+            for owner_id, share in voice_payouts:
+                if share > 0:
+                    await self.update_quest_progress(owner_id, "earn", amount=share)
 
             await asyncio.sleep(interval)
 

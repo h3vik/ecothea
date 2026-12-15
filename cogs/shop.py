@@ -6,6 +6,14 @@ import time
 import uuid
 from datetime import datetime
 from core.config import DB_PATH, DB_TIMEOUT
+from parasite_system import (
+    PARASITE_ITEM_ID,
+    PARASITE_ROLE_ID,
+    is_parasite_item,
+    parasite_manager,
+    get_parasite_level_config,
+)
+from special_items_common import PARASITE_CATALOG_ID, ensure_special_items_schema
 
 SHOP_COLOR = discord.Color.red()
 SHOP_BANNER_URL = "https://cdn.discordapp.com/attachments/1570000999060607036/1575200020700069999/image.png?ex=6b086ad6&is=6b071956&hm=f860f595fe1203a02e539ad81f0499c8908c9be5f9b5447055d9ff869601d5c7&"
@@ -13,6 +21,15 @@ SHOP_BANNER_URL = "https://cdn.discordapp.com/attachments/1570000999060607036/15
 CATEGORY_ECONOMY_ID = 1415779353345658971
 CATEGORY_SPECIAL_ID = 1509622863756394696
 BEGGAR_MAX_DEBT = 1_000_000
+
+
+def _is_parasite_shop_item(item_id, name: str | None = None) -> bool:
+    try:
+        if int(item_id) == int(PARASITE_ITEM_ID):
+            return True
+    except (TypeError, ValueError):
+        pass
+    return is_parasite_item(item_id=item_id, name=name)
 
 
 def _is_beggar_member(member: discord.abc.User | None, item_name: str = "") -> bool:
@@ -379,92 +396,122 @@ class ItemBuyButton(discord.ui.Button):
             return
 
         is_beggar = _is_beggar_member(interaction.user, name)
+        bought_parasite = _is_parasite_shop_item(item_id=item_id, name=name)
 
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT, isolation_level=None) as db:
+            if bought_parasite:
+                await parasite_manager.ensure_schema(db)
+                await ensure_special_items_schema(db)
+
             await db.execute("BEGIN IMMEDIATE")
-            async with db.execute(
-                "SELECT COALESCE(balance, 0), COALESCE(bank_balance, 0) FROM users WHERE user_id = ?",
-                (interaction.user.id,)
-            ) as cursor:
-                row = await cursor.fetchone()
+            try:
+                async with db.execute(
+                    "SELECT COALESCE(balance, 0), COALESCE(bank_balance, 0), COALESCE(parasite_earned, 0) FROM users WHERE user_id = ?",
+                    (interaction.user.id,)
+                ) as cursor:
+                    row = await cursor.fetchone()
 
-            if row is None:
-                await db.rollback()
-                await interaction.response.send_message("❌ Аккаунт не найден.", ephemeral=True)
-                return
-
-            balance, bank_balance = row[0], row[1]
-
-            if not is_beggar and balance < price:
-                await db.rollback()
-                await interaction.response.send_message(f"❌ Недостаточно средств! Нужно: **{price:,}** {self.symbol}", ephemeral=True)
-                return
-
-            if is_beggar and (balance + bank_balance + BEGGAR_MAX_DEBT) < price:
-                await db.rollback()
-                await interaction.response.send_message(
-                    f"❌ Превышен лимит долга в банке (**-{BEGGAR_MAX_DEBT:,}** {self.symbol})!",
-                    ephemeral=True
-                )
-                return
-
-            role = None
-            if role_id:
-                role = interaction.guild.get_role(role_id)
-                if role and role not in interaction.user.roles:
-                    try:
-                        await interaction.user.add_roles(role)
-                    except discord.Forbidden:
-                        await db.rollback()
-                        await interaction.response.send_message("❌ Бот не может выдать эту роль.", ephemeral=True)
-                        return
-                elif role and role in interaction.user.roles:
-                    await db.rollback()
-                    await interaction.response.send_message("❌ У вас уже есть эта роль!", ephemeral=True)
+                if row is None:
+                    await db.execute("ROLLBACK")
+                    await interaction.response.send_message("❌ Аккаунт не найден.", ephemeral=True)
                     return
 
-            if "Нищий" in name:
-                category_role = interaction.guild.get_role(CATEGORY_SPECIAL_ID)
-            elif role_id:
-                category_role = interaction.guild.get_role(CATEGORY_ECONOMY_ID)
-            else:
-                category_role = None
+                balance, bank_balance, parasite_earned = int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
 
-            if category_role and category_role not in interaction.user.roles:
-                try:
-                    await interaction.user.add_roles(category_role)
-                except discord.Forbidden:
-                    pass
+                if not is_beggar and balance < price:
+                    await db.execute("ROLLBACK")
+                    await interaction.response.send_message(f"❌ Недостаточно средств! Нужно: **{price:,}** {self.symbol}", ephemeral=True)
+                    return
 
-            if "Нищий" in name:
-                new_balance = max(0, balance - price + (add_balance or 0))
-                new_bank = bank_balance - BEGGAR_MAX_DEBT
-            elif is_beggar:
-                if balance >= price:
+                if is_beggar and (balance + bank_balance + BEGGAR_MAX_DEBT) < price:
+                    await db.execute("ROLLBACK")
+                    await interaction.response.send_message(
+                        f"❌ Превышен лимит долга в банке (**-{BEGGAR_MAX_DEBT:,}** {self.symbol})!",
+                        ephemeral=True
+                    )
+                    return
+
+                role = None
+                if role_id:
+                    role = interaction.guild.get_role(role_id)
+                    if role and role not in interaction.user.roles:
+                        try:
+                            await interaction.user.add_roles(role)
+                        except discord.Forbidden:
+                            await db.execute("ROLLBACK")
+                            await interaction.response.send_message("❌ Бот не может выдать эту роль.", ephemeral=True)
+                            return
+                    elif role and role in interaction.user.roles:
+                        await db.execute("ROLLBACK")
+                        await interaction.response.send_message("❌ У вас уже есть эта роль!", ephemeral=True)
+                        return
+
+                parasite_role = None
+                if bought_parasite:
+                    parasite_role = interaction.guild.get_role(PARASITE_ROLE_ID)
+                    if parasite_role and parasite_role not in interaction.user.roles:
+                        try:
+                            await interaction.user.add_roles(parasite_role, reason="Покупка предмета Паразит")
+                        except discord.Forbidden:
+                            await db.execute("ROLLBACK")
+                            await interaction.response.send_message("❌ Бот не может выдать роль Паразита.", ephemeral=True)
+                            return
+                    await parasite_manager.mark_owner_ready(db, interaction.user.id)
+                    par_level = int(get_parasite_level_config(parasite_earned)["level"])
+                    await db.execute(
+                        """
+                        INSERT INTO user_special_items (user_id, item_id, level)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(user_id, item_id) DO UPDATE SET level = excluded.level
+                        """,
+                        (interaction.user.id, PARASITE_CATALOG_ID, par_level),
+                    )
+
+                if "Нищий" in name:
+                    category_role = interaction.guild.get_role(CATEGORY_SPECIAL_ID)
+                elif role_id:
+                    category_role = interaction.guild.get_role(CATEGORY_ECONOMY_ID)
+                else:
+                    category_role = None
+
+                if category_role and category_role not in interaction.user.roles:
+                    try:
+                        await interaction.user.add_roles(category_role)
+                    except discord.Forbidden:
+                        pass
+
+                if "Нищий" in name:
+                    new_balance = max(0, balance - price + (add_balance or 0))
+                    new_bank = bank_balance - BEGGAR_MAX_DEBT
+                elif is_beggar:
+                    if balance >= price:
+                        new_balance = balance - price + (add_balance or 0)
+                        new_bank = bank_balance
+                    else:
+                        deficit = price - balance
+                        new_balance = max(0, add_balance or 0)
+                        new_bank = bank_balance - deficit
+                else:
                     new_balance = balance - price + (add_balance or 0)
                     new_bank = bank_balance
-                else:
-                    deficit = price - balance
-                    new_balance = max(0, add_balance or 0)
-                    new_bank = bank_balance - deficit
-            else:
-                new_balance = balance - price + (add_balance or 0)
-                new_bank = bank_balance
 
-            await db.execute(
-                "UPDATE users SET balance = ?, bank_balance = ? WHERE user_id = ?",
-                (new_balance, new_bank, interaction.user.id)
-            )
+                await db.execute(
+                    "UPDATE users SET balance = ?, bank_balance = ? WHERE user_id = ?",
+                    (new_balance, new_bank, interaction.user.id)
+                )
 
-            new_stock = self.stock
-            if self.stock is not None:
-                new_stock = max(0, self.stock - 1)
-                await db.execute("UPDATE shop_items SET stock = ? WHERE id = ?", (new_stock, item_id))
+                new_stock = self.stock
+                if self.stock is not None:
+                    new_stock = max(0, self.stock - 1)
+                    await db.execute("UPDATE shop_items SET stock = ? WHERE id = ?", (new_stock, item_id))
 
-            if not role_id:
-                await db.execute("INSERT INTO inventory (user_id, item_id) VALUES (?, ?)", (interaction.user.id, item_id))
+                if not role_id and not bought_parasite:
+                    await db.execute("INSERT INTO inventory (user_id, item_id) VALUES (?, ?)", (interaction.user.id, item_id))
 
-            await db.commit()
+                await db.execute("COMMIT")
+            except Exception:
+                await db.execute("ROLLBACK")
+                raise
 
         embed = discord.Embed(
             title="✅ Успешная покупка!",
@@ -479,11 +526,19 @@ class ItemBuyButton(discord.ui.Button):
                 inline=False
             )
 
+        if bought_parasite:
+            role_txt = parasite_role.mention if parasite_role else f"ID `{PARASITE_ROLE_ID}`"
+            embed.add_field(
+                name="🦠 Паразит активирован",
+                value=f"Роль {role_txt} выдана. Откройте `/items` для просмотра и для настройки.",
+                inline=False
+            )
+
         if message:
             embed.add_field(name="Информация", value=message, inline=False)
         if role:
             embed.add_field(name="Роль", value=role.mention, inline=False)
-        if not role:
+        if not role and not bought_parasite:
             embed.add_field(name="Инвентарь", value="Предмет добавлен в инвентарь. Используйте `/use`.", inline=False)
         embed.add_field(name="Карман", value=f"**{new_balance:,}** {self.symbol}", inline=True)
         embed.add_field(name="Банк", value=f"**{new_bank:,}** {self.symbol}", inline=True)

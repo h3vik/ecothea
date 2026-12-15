@@ -4,6 +4,7 @@ from discord import app_commands
 import aiosqlite
 import time
 from core.config import DB_PATH, DB_TIMEOUT
+from parasite_system import is_parasite_item, parasite_manager, PARASITE_ROLE_ID
 
 
 async def inventory_autocomplete(interaction: discord.Interaction, current: str):
@@ -35,7 +36,6 @@ def _find_role_for_item(guild: discord.Guild | None, item_name: str, role_id: in
             return role
 
     clean_name = item_name.strip().lower()
-    # Точное совпадение по имени (например, "Зимние цвета")
     for role in guild.roles:
         if role.name.strip().lower() == clean_name:
             return role
@@ -100,14 +100,14 @@ class Inventory(commands.Cog):
 
             if has_role_col:
                 query = """
-                    SELECT i.id, s.add_balance, s.message, s.is_key, s.role_id
+                    SELECT i.id, s.add_balance, s.message, s.is_key, s.role_id, s.id
                     FROM inventory i
                     JOIN shop_items s ON i.item_id = s.id
                     WHERE i.user_id = ? AND s.name = ?
                 """
             else:
                 query = """
-                    SELECT i.id, s.add_balance, s.message, s.is_key, NULL
+                    SELECT i.id, s.add_balance, s.message, s.is_key, NULL, s.id
                     FROM inventory i
                     JOIN shop_items s ON i.item_id = s.id
                     WHERE i.user_id = ? AND s.name = ?
@@ -120,7 +120,7 @@ class Inventory(commands.Cog):
                 await interaction.response.send_message("❌ У вас нет такого предмета!", ephemeral=True)
                 return
 
-            inv_id, add_balance, message, is_key, role_id = inv_item
+            inv_id, add_balance, message, is_key, role_id, shop_item_id = inv_item
 
             if is_key:
                 await interaction.response.send_message("❌ Это ключ! Его нельзя использовать здесь. Открывайте кейсы через меню `/cases`.", ephemeral=True)
@@ -128,6 +128,36 @@ class Inventory(commands.Cog):
 
             if "Кейс:" in item_name:
                 await interaction.response.send_message("❌ Это кейс! Его нельзя использовать здесь. Открывайте кейсы через меню `/cases`.", ephemeral=True)
+                return
+
+            # --- ЛОГИКА ПАРАЗИТА ---
+            if is_parasite_item(item_id=shop_item_id, name=item_name):
+                parasite_role = interaction.guild.get_role(PARASITE_ROLE_ID) if interaction.guild else None
+                member = interaction.user if isinstance(interaction.user, discord.Member) else None
+                if not parasite_role or not member:
+                    await interaction.response.send_message(
+                        "❌ Роль **Паразит** не найдена или команда вызвана вне сервера. Предмет не списан.",
+                        ephemeral=True
+                    )
+                    return
+                if parasite_role not in member.roles:
+                    try:
+                        await member.add_roles(parasite_role, reason=f"Активация предмета {item_name}")
+                    except (discord.Forbidden, discord.HTTPException) as e:
+                        await interaction.response.send_message(
+                            f"❌ Не удалось выдать роль **{parasite_role.name}**: `{e}`. Предмет не списан.",
+                            ephemeral=True
+                        )
+                        return
+                await parasite_manager.mark_owner_ready(db, interaction.user.id)
+                await db.execute("DELETE FROM inventory WHERE id = ?", (inv_id,))
+                await db.commit()
+                embed = discord.Embed(
+                    title="🦠 Паразит активирован!",
+                    description=f"Вам выдана роль {parasite_role.mention}!\nПроверьте прогресс и цели через `/parasite`.",
+                    color=discord.Color.dark_green()
+                )
+                await interaction.response.send_message(embed=embed, ephemeral=(is_inv == 1))
                 return
 
             # --- ЛОГИКА ЭЛИКСИРА ---
