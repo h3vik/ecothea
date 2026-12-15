@@ -76,7 +76,8 @@ class EcotheaBot(commands.Bot):
             "cogs.games_pvp",    # PvP крестики-нолики (если у тебя есть этот файл)
             "cogs.backup",
             "cogs.coinflip",
-            "cogs.special_items"
+            "cogs.special_items",
+            "cogs.special_items_admin"
         ]
         
         failed_cogs = []
