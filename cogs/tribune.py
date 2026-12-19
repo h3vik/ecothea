@@ -25,6 +25,11 @@ TRIBUNE_ORGANIZER_IDS = {
     1015986488212717629,
 }
 
+# Эти пользователи никогда не должны получать автоматический мут на трибуне.
+TRIBUNE_EXEMPT_USER_IDS = TRIBUNE_ORGANIZER_IDS | {
+    411916947773587456,  # Музыкальный бот
+}
+
 
 class RaiseHandModal(discord.ui.Modal, title="✋ Поднять руку"):
     """Модальное окно с ограничением времени на заполнение."""
@@ -242,7 +247,11 @@ class VoiceTribune(commands.Cog):
 
     async def _mute_for_tribune(self, member: discord.Member) -> bool:
         """Ставит мут и запоминает только муты, выставленные самим ботом."""
-        if member.bot or self._contains("speakers", member.guild.id, member.id):
+        if (
+            member.bot
+            or member.id in TRIBUNE_EXEMPT_USER_IDS
+            or self._contains("speakers", member.guild.id, member.id)
+        ):
             return False
 
         if member.voice is None or member.voice.mute:
@@ -328,6 +337,15 @@ class VoiceTribune(commands.Cog):
                 member = guild.get_member(int(raw_id))
                 if member is None:
                     self._remove("auto_muted", guild_id, int(raw_id))
+                    continue
+
+                # Если пользователь теперь входит в список исключений,
+                # снимаем ранее поставленный трибуной мут и больше его не трогаем.
+                if member.id in TRIBUNE_EXEMPT_USER_IDS:
+                    await self._release_member(
+                        member,
+                        "ECOTHEA: пользователь добавлен в исключения трибуны",
+                    )
                     continue
 
                 if member.voice is None or member.voice.channel is None or member.voice.channel.id != TRIBUNE_CHANNEL_ID:
