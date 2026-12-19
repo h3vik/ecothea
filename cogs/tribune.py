@@ -17,6 +17,173 @@ TRIBUNE_CHANNEL_ID = 1583801336137515180
 STATE_FILE = DATA_DIR / "tribune_state.json"
 
 
+
+# Организаторы, которых нужно уведомлять о поднятой руке.
+TRIBUNE_ORGANIZER_IDS = {
+    743045383764049962,
+    533690155932844032,
+    1015986488212717629,
+}
+
+
+class RaiseHandModal(discord.ui.Modal, title="✋ Поднять руку"):
+    """Модальное окно с ограничением времени на заполнение."""
+
+    reason = discord.ui.TextInput(
+        label="О чём хотите спросить?",
+        placeholder="Кратко опишите вопрос или причину...",
+        style=discord.TextStyle.paragraph,
+        max_length=500,
+        required=True,
+    )
+
+    def __init__(self, cog: "VoiceTribune", voice_channel: discord.VoiceChannel):
+        super().__init__(timeout=300)
+        self.cog = cog
+        self.voice_channel = voice_channel
+
+    async def on_submit(self, interaction: discord.Interaction):
+        # Подтверждаем отправку формы сразу, чтобы не упереться в 3-секундный лимит.
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        member = interaction.guild.get_member(interaction.user.id) if interaction.guild else None
+        if member is None or member.voice is None or member.voice.channel is None or member.voice.channel.id != TRIBUNE_CHANNEL_ID:
+            await interaction.followup.send(
+                "Ты уже не находишься в голосовом канале трибуны. Заявка не отправлена.",
+                ephemeral=True,
+            )
+            return
+
+        organizer_mentions = " ".join(f"<@{user_id}>" for user_id in TRIBUNE_ORGANIZER_IDS)
+        embed = discord.Embed(
+            title="✋ Участник поднял руку",
+            description=(
+                f"**Участник:** {member.mention}\n"
+                f"**Вопрос:** {self.reason.value}\n\n"
+                "Организаторы могут выдать участнику слово кнопкой ниже. "
+                "Заявка автоматически истечёт через 5 минут."
+            ),
+            color=discord.Color.gold(),
+        )
+        embed.set_footer(text="ECOTHEA • Трибуна")
+
+        view = RaiseHandView(self.cog, member.id)
+        try:
+            message = await self.voice_channel.send(
+                content=organizer_mentions,
+                embed=embed,
+                view=view,
+                allowed_mentions=discord.AllowedMentions(
+                    users=[discord.Object(id=user_id) for user_id in TRIBUNE_ORGANIZER_IDS]
+                ),
+            )
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "Не удалось отправить заявку в чат голосового канала. "
+                "Проверь право отправки сообщений в чате голосового канала.",
+                ephemeral=True,
+            )
+            return
+        except discord.HTTPException:
+            log.exception("Не удалось отправить заявку на трибуну")
+            await interaction.followup.send(
+                "Discord не позволил отправить заявку. Попробуй ещё раз.",
+                ephemeral=True,
+            )
+            return
+
+        view.message = message
+        await interaction.followup.send(
+            "✋ Заявка отправлена организаторам в чат голосового канала.",
+            ephemeral=True,
+        )
+
+
+class RaiseHandView(discord.ui.View):
+    """Кнопка выдачи слова организатором; заявка активна пять минут."""
+
+    def __init__(self, cog: "VoiceTribune", requester_id: int):
+        super().__init__(timeout=300)
+        self.cog = cog
+        self.requester_id = requester_id
+        self.message: discord.Message | None = None
+        self.resolved = False
+
+    async def on_timeout(self):
+        if self.message is None or self.resolved:
+            return
+        try:
+            embed = self.message.embeds[0] if self.message.embeds else discord.Embed()
+            embed.color = discord.Color.dark_grey()
+            embed.add_field(name="Статус", value="⌛ Время ожидания истекло (5 минут).", inline=False)
+            await self.message.edit(embed=embed, view=None)
+        except discord.HTTPException:
+            log.debug("Не удалось обновить истёкшую заявку на поднятие руки.", exc_info=True)
+
+    @discord.ui.button(label="Выдать слово", style=discord.ButtonStyle.success, emoji="🎤")
+    async def give_floor(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.user.id not in TRIBUNE_ORGANIZER_IDS:
+            await interaction.response.send_message(
+                "Эта кнопка доступна только организаторам трибуны.",
+                ephemeral=True,
+            )
+            return
+
+        guild = interaction.guild
+        member = guild.get_member(self.requester_id) if guild else None
+        if member is None or member.voice is None or member.voice.channel is None or member.voice.channel.id != TRIBUNE_CHANNEL_ID:
+            await interaction.response.send_message(
+                "Участник уже покинул трибуну — выдать слово невозможно.",
+                ephemeral=True,
+            )
+            return
+
+        if not self.cog._contains("auto_muted", guild.id, member.id):
+            await interaction.response.send_message(
+                "У участника нет автоматического мута трибуны. Возможно, его мут поставлен модератором вручную.",
+                ephemeral=True,
+            )
+            return
+
+        try:
+            await member.edit(mute=False, reason="ECOTHEA: организатор выдал слово по поднятой руке")
+        except discord.Forbidden:
+            await interaction.response.send_message(
+                "Не удалось размьютить участника. Проверь право Mute Members и иерархию ролей.",
+                ephemeral=True,
+            )
+            return
+        except discord.HTTPException:
+            log.exception("Не удалось выдать слово участнику %s", member.id)
+            await interaction.response.send_message(
+                "Discord не позволил выдать участнику слово.",
+                ephemeral=True,
+            )
+            return
+
+        self.cog._remove("auto_muted", guild.id, member.id)
+        self.cog._add("speakers", guild.id, member.id)
+        self.resolved = True
+        self.stop()
+
+        if self.message is not None:
+            try:
+                embed = self.message.embeds[0] if self.message.embeds else discord.Embed()
+                embed.color = discord.Color.green()
+                embed.add_field(
+                    name="Статус",
+                    value=f"🎤 {member.mention} получил(а) слово от {interaction.user.mention}.",
+                    inline=False,
+                )
+                await self.message.edit(embed=embed, view=None)
+            except discord.HTTPException:
+                log.exception("Не удалось обновить сообщение поднятой руки")
+
+        await interaction.response.send_message(
+            f"🎤 {member.mention} получил(а) слово. Автоматический мут вернётся после выхода и повторного входа на трибуну.",
+            ephemeral=True,
+        )
+
 class VoiceTribune(commands.Cog):
     """Автоматическая трибуна на обычном голосовом канале."""
 
@@ -179,6 +346,35 @@ class VoiceTribune(commands.Cog):
     # ------------------------------------------------------------------
     # Slash-команды управления (как принято в ECOTHEA)
     # ------------------------------------------------------------------
+
+
+    @app_commands.command(name="raise_hand", description="Поднять руку и позвать организаторов трибуны")
+    async def raise_hand(self, interaction: discord.Interaction):
+        if interaction.guild is None:
+            await interaction.response.send_message(
+                "Команда доступна только на сервере.",
+                ephemeral=True,
+            )
+            return
+
+        member = interaction.guild.get_member(interaction.user.id)
+        if member is None or member.voice is None or member.voice.channel is None or member.voice.channel.id != TRIBUNE_CHANNEL_ID:
+            await interaction.response.send_message(
+                "Чтобы поднять руку, сначала зайди в голосовой канал трибуны.",
+                ephemeral=True,
+            )
+            return
+
+        channel = interaction.guild.get_channel(TRIBUNE_CHANNEL_ID)
+        if not isinstance(channel, discord.VoiceChannel):
+            await interaction.response.send_message(
+                "Не удалось найти голосовой канал трибуны.",
+                ephemeral=True,
+            )
+            return
+
+        # Discord требует открыть модалку как первоначальный ответ на interaction.
+        await interaction.response.send_modal(RaiseHandModal(self, channel))
 
     @app_commands.command(name="tribune_on", description="Включить автоматическую трибуну")
     @app_commands.default_permissions(administrator=True)
