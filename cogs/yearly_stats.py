@@ -300,7 +300,9 @@ class YearlyStats(commands.Cog):
             )
             return
 
-        await interaction.response.send_message(
+        # Сразу подтверждаем interaction: Discord требует первичный ответ в течение ~3 секунд.
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.followup.send(
             "🔎 Архивный сбор запущен в фоновом режиме. Он пройдёт по доступной истории текстовых каналов за 2026 год. "
             "Можно продолжать пользоваться сервером. Прогресс и ошибки будут записаны в лог бота. "
             "Если процесс прервётся, команду можно безопасно запустить повторно.",
