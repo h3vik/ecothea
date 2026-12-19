@@ -26,7 +26,8 @@ TRIBUNE_ORGANIZER_IDS = {
 
 # Эти пользователи никогда не должны получать автоматический мут на трибуне.
 TRIBUNE_EXEMPT_USER_IDS = TRIBUNE_ORGANIZER_IDS | {
-    411916947773587456,  # Музыкальный бот
+    1015986488212717629,  # Не пинговать, но не применять автоматический мут
+    411916947773587456,   # Музыкальный бот
 }
 
 
@@ -149,24 +150,32 @@ class RaiseHandView(discord.ui.View):
             )
             return
 
+        # Сначала помечаем участника как допущенного к речи и убираем
+        # автоматический мут из отслеживания. Иначе on_voice_state_update
+        # может сработать сразу после unmute и тут же замьютить его повторно.
+        self.cog._remove("auto_muted", guild.id, member.id)
+        self.cog._add("speakers", guild.id, member.id)
+
         try:
-            await member.edit(mute=False, reason="ECOTHEA: организатор выдал слово по поднятой руке")
+            if member.voice.mute:
+                await member.edit(mute=False, reason="ECOTHEA: организатор выдал слово по поднятой руке")
         except discord.Forbidden:
+            self.cog._remove("speakers", guild.id, member.id)
+            self.cog._add("auto_muted", guild.id, member.id)
             await interaction.response.send_message(
                 "Не удалось размьютить участника. Проверь право Mute Members и иерархию ролей.",
                 ephemeral=True,
             )
             return
         except discord.HTTPException:
+            self.cog._remove("speakers", guild.id, member.id)
+            self.cog._add("auto_muted", guild.id, member.id)
             log.exception("Не удалось выдать слово участнику %s", member.id)
             await interaction.response.send_message(
                 "Discord не позволил выдать участнику слово.",
                 ephemeral=True,
             )
             return
-
-        self.cog._remove("auto_muted", guild.id, member.id)
-        self.cog._add("speakers", guild.id, member.id)
         self.resolved = True
         self.stop()
 
