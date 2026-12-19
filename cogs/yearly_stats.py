@@ -25,6 +25,11 @@ class YearlyStats(commands.Cog):
         self.bot = bot
         self._backfill_task: asyncio.Task | None = None
         self._backfill_lock = asyncio.Lock()
+        self._backfill_status = {
+            "running": False, "channel": "—", "channel_index": 0,
+            "channel_total": 0, "scanned": 0, "inserted": 0,
+            "channel_scanned": 0, "started_at": None, "last_progress": None,
+        }
 
     async def cog_load(self):
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
@@ -201,11 +206,22 @@ class YearlyStats(commands.Cog):
         batch = []
 
         channels = list(guild.text_channels)
+        started_at = datetime.now(timezone.utc)
+        self._backfill_status.update({
+            "running": True, "channel": "подготовка", "channel_index": 0,
+            "channel_total": len(channels), "scanned": 0, "inserted": 0,
+            "channel_scanned": 0, "started_at": started_at, "last_progress": started_at,
+        })
         log.info("Wrapped: начинаю сбор по серверу %s. Текстовых каналов: %s.", guild.name, len(channels))
 
         for channel_index, channel in enumerate(channels, start=1):
             channel_scanned_before = scanned
             channel_inserted_before = inserted
+            self._backfill_status.update({
+                "channel": f"#{channel.name}", "channel_index": channel_index,
+                "scanned": scanned, "inserted": inserted, "channel_scanned": 0,
+                "last_progress": datetime.now(timezone.utc),
+            })
             log.info(
                 "Wrapped: канал %s/%s — #%s (%s), начинаю чтение истории.",
                 channel_index, len(channels), channel.name, channel.id
@@ -227,6 +243,19 @@ class YearlyStats(commands.Cog):
                         int(message.created_at.timestamp()),
                     ))
                     scanned += 1
+                    self._backfill_status.update({
+                        "scanned": scanned,
+                        "inserted": inserted,
+                        "channel_scanned": scanned - channel_scanned_before,
+                    })
+
+                    if scanned % 500 == 0:
+                        self._backfill_status["last_progress"] = datetime.now(timezone.utc)
+                        log.info(
+                            "Wrapped: прогресс #%s — канал %s/%s, просмотрено в канале %s, всего %s, новых записей %s.",
+                            channel.name, channel_index, len(channels),
+                            scanned - channel_scanned_before, scanned, inserted
+                        )
 
                     if len(batch) >= BATCH_SIZE:
                         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
@@ -295,11 +324,15 @@ class YearlyStats(commands.Cog):
                 )
             await db.commit()
 
+        elapsed = (datetime.now(timezone.utc) - started_at).total_seconds()
+        self._backfill_status.update({
+            "running": False, "channel": "завершён",
+            "scanned": scanned, "inserted": inserted,
+            "channel_scanned": 0, "last_progress": datetime.now(timezone.utc),
+        })
         log.info(
-            "Wrapped backfill завершён для %s: просмотрено %s сообщений, добавлено %s новых записей.",
-            guild.name,
-            scanned,
-            inserted,
+            "Wrapped backfill завершён для %s: просмотрено %s сообщений, добавлено %s новых записей за %.1f сек.",
+            guild.name, scanned, inserted, elapsed,
         )
         return scanned, inserted
 
@@ -334,9 +367,47 @@ class YearlyStats(commands.Cog):
                 try:
                     await self._backfill_guild(interaction.guild)
                 except Exception:
+                    self._backfill_status["running"] = False
+                    self._backfill_status["channel"] = "ошибка"
                     log.exception("Wrapped: архивный сбор завершился с ошибкой")
 
         self._backfill_task = asyncio.create_task(runner())
+
+    @app_commands.command(
+        name="wrapped_status",
+        description="Показать прогресс архивного сбора Wrapped",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    async def wrapped_status(self, interaction: discord.Interaction):
+        if interaction.guild is None:
+            return
+
+        status = self._backfill_status
+        task_running = self._backfill_task is not None and not self._backfill_task.done()
+        if not task_running and not status["running"]:
+            await interaction.response.send_message(
+                "Архивный сбор сейчас не выполняется. Последний статус: "
+                f"{status['channel']}. Просмотрено: {status['scanned']:,}, "
+                f"добавлено новых: {status['inserted']:,}.",
+                ephemeral=True,
+            )
+            return
+
+        started = status["started_at"]
+        elapsed = int((datetime.now(timezone.utc) - started).total_seconds()) if started else 0
+        last = status["last_progress"]
+        idle = int((datetime.now(timezone.utc) - last).total_seconds()) if last else 0
+        await interaction.response.send_message(
+            f"🔎 **Архивный сбор выполняется**\n"
+            f"Канал: **{status['channel']}** ({status['channel_index']}/{status['channel_total']})\n"
+            f"Просмотрено: **{status['scanned']:,}** сообщений\n"
+            f"В текущем канале: **{status['channel_scanned']:,}**\n"
+            f"Добавлено новых записей: **{status['inserted']:,}**\n"
+            f"Время работы: **{elapsed // 60} мин. {elapsed % 60} сек.**\n"
+            f"Последний прогресс: **{idle} сек. назад**",
+            ephemeral=True,
+        )
 
     @app_commands.command(
         name="wrapped_stats",
