@@ -432,9 +432,13 @@ class YearlyStats(commands.Cog):
         }
         month_text = "Пока нет данных"
         if active_month:
-            month_text = month_names.get(active_month[0][-2:], active_month[0])
+            month_name = month_names.get(active_month[0][-2:], active_month[0])
+            month_text = f"{month_name} — {active_month[1]:,} сообщений"
 
-        day_text = active_day[0] if active_day else "Пока нет данных"
+        day_text = (
+            f"{active_day[0]} — {active_day[1]:,} сообщений"
+            if active_day else "Пока нет данных"
+        )
         channel_text = f"<#{top_channel[0]}> — {top_channel[1]:,}" if top_channel else "Пока нет данных"
         member_text = f"<@{top_member[0]}> — {top_member[1]:,}" if top_member else "Пока нет данных"
         voice_text = (
