@@ -25,7 +25,6 @@ class YearlyStats(commands.Cog):
         self.bot = bot
         self._backfill_task: asyncio.Task | None = None
         self._backfill_lock = asyncio.Lock()
-        self._voice_reconciled = False
 
     async def cog_load(self):
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
@@ -173,10 +172,6 @@ class YearlyStats(commands.Cog):
     async def on_ready(self):
         # После перезапуска нельзя засчитывать время, когда бот был выключен.
         # Закрываем старые открытые сессии и начинаем новые для тех, кто сейчас в войсе.
-        if self._voice_reconciled:
-            return
-        self._voice_reconciled = True
-
         now = int(datetime.now(timezone.utc).timestamp())
         try:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
