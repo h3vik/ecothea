@@ -38,12 +38,20 @@ class EcotheaBot(commands.Bot):
             exc_info=(type(original_error), original_error, original_error.__traceback__)
         )
 
+        # Истёкший interaction (10062) уже нельзя подтвердить повторно.
+        # Не пытаемся отправлять второй initial response: это вызывает 40060.
+        if isinstance(original_error, discord.NotFound) and getattr(original_error, "code", None) == 10062:
+            log.warning("Interaction истёк до ответа Discord; повторное уведомление отправить нельзя.")
+            return
+
         message = "❌ При выполнении команды произошла ошибка. Попробуйте ещё раз позже."
         try:
             if interaction.response.is_done():
                 await interaction.followup.send(message, ephemeral=True)
             else:
                 await interaction.response.send_message(message, ephemeral=True)
+        except discord.NotFound:
+            log.warning("Не удалось уведомить пользователя: interaction уже истёк.")
         except discord.HTTPException:
             log.exception("Не удалось отправить пользователю сообщение об ошибке команды")
 
