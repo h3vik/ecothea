@@ -480,6 +480,62 @@ class VoiceTribune(commands.Cog):
             embed.add_field(name="Не удалось снять мут", value=str(failed))
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    @app_commands.command(name="tribune_mute", description="Снова выдать участнику автоматический мут трибуны")
+    @app_commands.describe(member="Участник, которому нужно вернуть автоматический мут")
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    async def tribune_mute(self, interaction: discord.Interaction, member: discord.Member):
+        if interaction.guild is None:
+            await interaction.response.send_message("Команда доступна только на сервере.", ephemeral=True)
+            return
+
+        guild_id = interaction.guild.id
+        if member.voice is None or member.voice.channel is None or member.voice.channel.id != TRIBUNE_CHANNEL_ID:
+            await interaction.response.send_message(
+                "Участник должен находиться в голосовом канале трибуны.",
+                ephemeral=True,
+            )
+            return
+
+        if member.bot or member.id in TRIBUNE_EXEMPT_USER_IDS:
+            await interaction.response.send_message(
+                "Этого пользователя нельзя автоматически мутить: он находится в списке исключений.",
+                ephemeral=True,
+            )
+            return
+
+        # Сначала убираем временный допуск к речи, затем ставим и
+        # регистрируем мут, чтобы событие изменения voice state не создало гонку.
+        self._remove("speakers", guild_id, member.id)
+
+        if member.voice.mute:
+            self._add("auto_muted", guild_id, member.id)
+        else:
+            try:
+                await member.edit(mute=True, reason="ECOTHEA: администратор вернул автоматический мут трибуны")
+            except discord.Forbidden:
+                self._add("speakers", guild_id, member.id)
+                await interaction.response.send_message(
+                    "Не удалось замьютить участника. Проверь право Mute Members и иерархию ролей.",
+                    ephemeral=True,
+                )
+                return
+            except discord.HTTPException:
+                self._add("speakers", guild_id, member.id)
+                log.exception("Не удалось вернуть автоматический мут участнику %s", member.id)
+                await interaction.response.send_message(
+                    "Discord не позволил замьютить участника.",
+                    ephemeral=True,
+                )
+                return
+            self._add("auto_muted", guild_id, member.id)
+
+        await interaction.response.send_message(
+            f"🔇 Для {member.mention} снова включён автоматический мут трибуны. "
+            "При следующем выходе из канала бот снимет только этот автоматический мут.",
+            ephemeral=True,
+        )
+
     @app_commands.command(name="tribune_status", description="Показать состояние трибуны")
     @app_commands.default_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
