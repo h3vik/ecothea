@@ -86,7 +86,8 @@ class EcotheaBot(commands.Bot):
             "cogs.coinflip",
             "cogs.special_items",
             "cogs.special_items_admin",
-            "cogs.yearly_stats"  # Статистика Ecothea Wrapped
+            "cogs.yearly_stats",  # Статистика Ecothea Wrapped
+            "cogs.tribune"  # Голосовая трибуна
         ]
         
         failed_cogs = []
