@@ -77,7 +77,8 @@ class EcotheaBot(commands.Bot):
             "cogs.backup",
             "cogs.coinflip",
             "cogs.special_items",
-            "cogs.special_items_admin"
+            "cogs.special_items_admin",
+            "cogs.yearly_stats"  # Статистика Ecothea Wrapped
         ]
         
         failed_cogs = []
