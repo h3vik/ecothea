@@ -200,9 +200,16 @@ class YearlyStats(commands.Cog):
         inserted = 0
         batch = []
 
-        for channel in guild.text_channels:
-            if channel.is_news() is False and not isinstance(channel, discord.TextChannel):
-                continue
+        channels = list(guild.text_channels)
+        log.info("Wrapped: начинаю сбор по серверу %s. Текстовых каналов: %s.", guild.name, len(channels))
+
+        for channel_index, channel in enumerate(channels, start=1):
+            channel_scanned_before = scanned
+            channel_inserted_before = inserted
+            log.info(
+                "Wrapped: канал %s/%s — #%s (%s), начинаю чтение истории.",
+                channel_index, len(channels), channel.name, channel.id
+            )
             try:
                 async for message in channel.history(
                     limit=None,
@@ -235,6 +242,19 @@ class YearlyStats(commands.Cog):
                             inserted += db.total_changes - before_changes
                             await db.commit()
                         batch.clear()
+                        if scanned % 5000 < BATCH_SIZE:
+                            log.info(
+                                "Wrapped: #%s — просмотрено %s сообщений всего, добавлено %s новых.",
+                                channel.name, scanned, inserted
+                            )
+
+                log.info(
+                    "Wrapped: канал %s/%s завершён — #%s: просмотрено %s, добавлено %s. Итого просмотрено %s, добавлено %s.",
+                    channel_index, len(channels), channel.name,
+                    scanned - channel_scanned_before,
+                    inserted - channel_inserted_before,
+                    scanned, inserted
+                )
             except (discord.Forbidden, discord.HTTPException):
                 log.exception(
                     "Wrapped: не удалось прочитать историю канала %s (%s)",
