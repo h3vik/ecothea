@@ -423,6 +423,7 @@ def _build_static_base(
     balance: int,
     palette: dict,
     is_parasite: bool = False,
+    is_vip: bool = False,
     coin_path: Optional[str] = DEFAULT_COIN_PATH,
 ) -> tuple[Image.Image, dict]:
     canvas = Image.new("RGBA", (WIDTH, HEIGHT), palette["bg"])
@@ -465,7 +466,7 @@ def _build_static_base(
 
     cur_y = sep_y + 24
     _draw_sparkle(draw, rx + 10, cur_y + 12, 10, palette["accent_light"])
-    draw.text((rx + 30, cur_y), f"Текущий уровень: {level}", font=_font(21, True), fill=palette["text"])
+    draw.text((rx + 30, cur_y), "Бонус роли" if is_vip else f"Текущий уровень: {level}", font=_font(21, True), fill=palette["text"])
 
     eff_label = "Эффект:"
     eff_label_font = _font(18)
@@ -476,7 +477,11 @@ def _build_static_base(
     draw.text((cur_eff_x, cur_y + 33), current_effect, font=cur_eff_font, fill=palette["effect"])
 
     next_y = cur_y + 84
-    if next_level is not None and next_effect is not None:
+    if is_vip:
+        _draw_sparkle(draw,rx+10,next_y+12,10,palette["accent_light"])
+        draw.text((rx+30,next_y),"Награды за квесты",font=_font(21,True),fill=palette["text"])
+        draw.text((rx+30,next_y+33),"+25% при получении. С донатом не складывается.",font=_font(17),fill=palette["effect"])
+    elif next_level is not None and next_effect is not None:
         draw.text((rx + 30, next_y), f"Следующий уровень: {next_level}", font=_font(21, True), fill=palette["text"])
         draw.text((rx + 30, next_y + 34), eff_label, font=eff_label_font, fill=palette["muted"])
         next_eff_font = _fit_single_line(draw, next_effect, card_x2 - cur_eff_x - 26, 19, 13, True)
@@ -491,7 +496,7 @@ def _build_static_base(
 
     coin_r = 11
     if upgrade_cost is None:
-        cost_text = "МАКСИМАЛЬНЫЙ УРОВЕНЬ"
+        cost_text = "ДЕЙСТВУЕТ, ПОКА ЕСТЬ РОЛЬ" if is_vip else "МАКСИМАЛЬНЫЙ УРОВЕНЬ"
         draw.text(
             (card_x1 + 38, bar_cy),
             cost_text,
@@ -500,7 +505,7 @@ def _build_static_base(
             anchor="lm",
         )
     else:
-        default_prefix = "Требуется высосать:" if is_parasite else "Стоимость улучшения:"
+        default_prefix = "До нового уровня:" if is_parasite else "Стоимость улучшения:"
         prefix = (cost_label or default_prefix).rstrip()
         cost_text = f"{prefix} {upgrade_cost:,}".replace(",", " ")
         if is_parasite:
@@ -543,6 +548,7 @@ def render_special_item_gif(
     bottom_left_label: Optional[str] = None,
     theme: Optional[str] = None,
     item_id: Optional[str] = None,
+    is_vip: bool = False,
     is_parasite: bool = False,
 ) -> BytesIO:
     is_par = bool(is_parasite or ("паразит" in (name or "").strip().lower()))
@@ -561,7 +567,7 @@ def render_special_item_gif(
         cost_label=effective_label,
         balance=balance,
         palette=palette,
-        is_parasite=is_par_theme,
+        is_parasite=is_par_theme,is_vip=is_vip,
         coin_path=coin_path,
     )
 
@@ -584,7 +590,7 @@ def render_special_item_gif(
         (58, 5.0, 1, 4),
     ]
 
-    lvl_text = f"Уровень {level}"
+    lvl_text = "VIP АКТИВЕН" if is_vip else f"Уровень {level}"
     badge_w, badge_h = 220, 36
     badge_y2 = art_y2 - 16
     badge_y1 = badge_y2 - badge_h

@@ -26,10 +26,13 @@ class AddCaseModal(discord.ui.Modal, title="Создать новый кейс")
 
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             try:
-                await db.execute(
+                created = await db.execute(
                     "INSERT INTO cases (name, price, image_url, req_key_id, category) VALUES (?, ?, ?, ?, ?)",
                     (self.name.value, price, self.image_url.value or None, req_key_id, category)
                 )
+                if req_key_id:
+                    await db.execute("INSERT OR IGNORE INTO shop_items(name,price) VALUES (?,0)",
+                                     (f"Кейс: {created.lastrowid}",))
                 await db.commit()
                 await interaction.response.send_message(f"✅ Кейс **{self.name.value}** создан в категории `{category}`!", ephemeral=True)
             except aiosqlite.IntegrityError:
@@ -92,20 +95,26 @@ class JackpotConfigModal(discord.ui.Modal, title="Настройки Джекп�
 
 # --- НАСТРОЙКИ КЕЙСА ЗА АКТИВНОСТЬ ---
 class ActiveCaseSettingsModal(discord.ui.Modal, title="Настройки кейса за активность"):
-    chance = discord.ui.TextInput(label="Шанс выпадения (%)", placeholder="Например: 0.5", max_length=5)
+    chance = discord.ui.TextInput(label="Шанс за оплаченное сообщение (%)", placeholder="Например, 0.5", max_length=8)
     case_id = discord.ui.TextInput(label="ID кейса", placeholder="Кейс, который будет падать", max_length=10)
 
     async def on_submit(self, interaction: discord.Interaction):
         try:
-            chance_val = float(self.chance.value)
+            chance_val = float(self.chance.value.replace(",", "."))
             c_id = int(self.case_id.value) if self.case_id.value else None
         except ValueError:
             await interaction.response.send_message("❌ Проверь числа!", ephemeral=True)
             return
 
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+            if not 0 <= chance_val <= 100 or (chance_val and not await db.execute_fetchall(
+                    "SELECT 1 FROM cases c JOIN shop_items s ON s.id=c.req_key_id WHERE c.id=? AND s.is_key=1 AND EXISTS(SELECT 1 FROM case_items WHERE case_id=c.id AND weight>0)", (c_id,))):
+                await interaction.response.send_message("Укажите шанс от 0 до 100% и ID кейса, у которого есть ключ и призы.", ephemeral=True)
+                return
             await db.execute("UPDATE settings SET chat_case_chance = ?, chat_case_id = ? WHERE id = 1", (chance_val, c_id))
             await db.commit()
+        cog=interaction.client.get_cog("Economy")
+        if cog:cog.chat_refresh=0
         await interaction.response.send_message(f"✅ Шанс: {chance_val}%, ID кейса: {c_id}", ephemeral=True)
 
 
@@ -117,7 +126,7 @@ class EditCaseDescriptionModal(discord.ui.Modal):
         self.case_name = case_name
 
         self.description_input = discord.ui.TextInput(
-            label="Описание в магазине (пусто — убрать)",
+            label="Описание в магазине (пусто - убрать)",
             placeholder="Например: Кейс с редкими предметами и бустами...",
             default=current_desc or "",
             required=False,
@@ -238,13 +247,15 @@ class AddMoneyRewardModal(discord.ui.Modal, title="Добавить ДЕНЬГИ
     async def on_submit(self, interaction: discord.Interaction):
         try:
             c_min, c_max, c_weight = int(self.min_amt.value), int(self.max_amt.value), int(self.weight.value)
+            if not 0 <= c_min <= c_max:
+                raise ValueError
         except ValueError:
             await interaction.response.send_message("❌ Числа!", ephemeral=True)
             return
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT SUM(weight) FROM case_items WHERE case_id = ?", (self.case_id,)) as cursor:
                 curr = (await cursor.fetchone())[0] or 0
-            if curr + c_weight > 100:
+            if c_weight <= 0 or curr + c_weight > 100:
                 await interaction.response.send_message(f"❌ Занято {curr}%", ephemeral=True)
                 return
             await db.execute(
@@ -273,7 +284,7 @@ class AddRoleRewardModal(discord.ui.Modal, title="Добавить РОЛЬ"):
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT SUM(weight) FROM case_items WHERE case_id = ?", (self.case_id,)) as cursor:
                 curr = (await cursor.fetchone())[0] or 0
-            if curr + c_weight > 100:
+            if c_weight <= 0 or curr + c_weight > 100:
                 await interaction.response.send_message(f"❌ Занято {curr}%", ephemeral=True)
                 return
             await db.execute(
@@ -300,7 +311,11 @@ class AddBuffRewardModal(discord.ui.Modal, title="Добавить БАФФ"):
     async def on_submit(self, interaction: discord.Interaction):
         try:
             c_min = int(self.min_amt.value) if self.min_amt.value else 0
-            c_max = int(self.max_amt.value) if self.max_amt.value else 0
+            c_max = int(self.max_amt.value) if self.max_amt.value else c_min
+            if self.buff_type.value.lower() not in ("multiplier", "reset_kd"):
+                raise ValueError
+            if self.buff_type.value.lower() == "multiplier" and not 100 <= c_min <= c_max:
+                raise ValueError
             c_weight = int(self.weight.value)
         except ValueError:
             await interaction.response.send_message("❌ Числа!", ephemeral=True)
@@ -308,7 +323,7 @@ class AddBuffRewardModal(discord.ui.Modal, title="Добавить БАФФ"):
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             async with db.execute("SELECT SUM(weight) FROM case_items WHERE case_id = ?", (self.case_id,)) as cursor:
                 curr = (await cursor.fetchone())[0] or 0
-            if curr + c_weight > 100:
+            if c_weight <= 0 or curr + c_weight > 100:
                 await interaction.response.send_message(f"❌ Занято {curr}%", ephemeral=True)
                 return
             await db.execute(
@@ -352,7 +367,7 @@ class AddShopItemRewardModal(discord.ui.Modal):
 
             async with db.execute("SELECT SUM(weight) FROM case_items WHERE case_id = ?", (self.case_id,)) as cursor:
                 curr = (await cursor.fetchone())[0] or 0
-            if curr + c_weight > 100:
+            if c_weight <= 0 or curr + c_weight > 100:
                 await interaction.response.send_message(f"❌ Сумма шансов превысит 100%! Сейчас занято: {curr}%", ephemeral=True)
                 return
 
@@ -418,7 +433,12 @@ class CaseAdminView(discord.ui.View):
 
     @discord.ui.button(label="Кейс за чат", style=discord.ButtonStyle.secondary, emoji="💬", row=1)
     async def active_case(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(ActiveCaseSettingsModal())
+        async with aiosqlite.connect(DB_PATH,timeout=DB_TIMEOUT) as db:
+            chance,cid=(await db.execute_fetchall("SELECT chat_case_chance,chat_case_id FROM settings WHERE id=1"))[0]
+        modal=ActiveCaseSettingsModal()
+        modal.chance.default=f"{chance or 0:g}"
+        modal.case_id.default=str(cid or "")
+        await interaction.response.send_modal(modal)
 
     @discord.ui.button(label="Описание кейса", style=discord.ButtonStyle.secondary, emoji="✏️", row=1)
     async def edit_description(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -451,10 +471,10 @@ class CaseAdminView(discord.ui.View):
             await interaction.response.send_message("❌ Сначала создай кейс!", ephemeral=True)
             return
 
-        items_list = "\n".join([f"`ID: {row[0]}` — **{row[1]}** ({row[2]:,})" for row in shop_items[:25]])
+        items_list = "\n".join([f"`ID: {row[0]}` - **{row[1]}** ({row[2]:,})" for row in shop_items[:25]])
         embed = discord.Embed(
             title="🎒 Добавление предмета из магазина в кейс",
-            description=f"1. Выбери предмет из верхнего списка\n2. Выбери кейс из нижнего — откроется окно ввода шанса\n\n{items_list}",
+            description=f"1. Выбери предмет из верхнего списка\n2. Выбери кейс из нижнего - откроется окно ввода шанса\n\n{items_list}",
             color=discord.Color.blue()
         )
         view = AddShopItemRewardView(cases, shop_items)
@@ -489,7 +509,7 @@ class CaseAdmin(commands.Cog):
     async def case_admin(self, interaction: discord.Interaction):
         embed = discord.Embed(
             title="⚙️ Управление кейсами",
-            description="Здесь ты можешь создавать кейсы и ключи, настраивать Джекпот и кейс за активность.",
+            description="В разделе «Кейс за чат» укажите шанс в процентах. Бот проверяет его при каждой оплате сообщения. Укажите 0, чтобы отключить выпадение.",
             color=discord.Color.dark_gray()
         )
         await interaction.response.send_message(embed=embed, view=CaseAdminView(self.bot), ephemeral=True)

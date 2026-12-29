@@ -1,8 +1,8 @@
+from core.quest_service import advance
 import discord
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
-from datetime import datetime
 from core.config import DB_PATH, DB_TIMEOUT
 
 
@@ -172,28 +172,7 @@ class BankModal(discord.ui.Modal):
                     else:
                         msg = f"✅ Вы положили **{amount:,}** {symbol} в банк."
 
-                    today = datetime.now().strftime("%Y-%m-%d")
-                    async with db.execute(
-                        "SELECT id, progress, target, is_completed FROM user_quests WHERE user_id = ? AND quest_type = 'bank' AND last_reset = ?",
-                        (self.user_id, today)
-                    ) as q_cursor:
-                        quest = await q_cursor.fetchone()
-
-                    if quest and not quest[3]:
-                        new_progress = quest[1] + amount
-                        if new_progress >= quest[2]:
-                            new_progress = quest[2]
-                            await db.execute(
-                                "UPDATE user_quests SET progress = ?, is_completed = 1 WHERE id = ?",
-                                (new_progress, quest[0])
-                            )
-
-                            async with db.execute("SELECT notify_quests FROM users WHERE user_id = ?", (self.user_id,)) as u_cursor:
-                                u_row = await u_cursor.fetchone()
-                                if u_row and u_row[0] == 1:
-                                    is_quest_done = True
-                        else:
-                            await db.execute("UPDATE user_quests SET progress = ? WHERE id = ?", (new_progress, quest[0]))
+                    is_quest_done = await advance(db, self.user_id, "bank", amount, member=interaction.user)
                 else:
                     cursor = await db.execute(
                         "UPDATE users SET balance = balance + ?, bank_balance = COALESCE(bank_balance, 0) - ? WHERE user_id = ? AND COALESCE(bank_balance, 0) >= ?",
@@ -220,6 +199,7 @@ class BankModal(discord.ui.Modal):
 
                     msg = f"✅ Вы сняли **{amount:,}** {symbol} из банка."
 
+                new_balance,new_bank=(await db.execute_fetchall("SELECT balance,bank_balance FROM users WHERE user_id=?",(self.user_id,)))[0]
                 await db.commit()
             except Exception:
                 await db.rollback()
@@ -244,7 +224,7 @@ class BankModal(discord.ui.Modal):
         if is_quest_done:
             quest_embed = discord.Embed(
                 title="🎉 Квест выполнен!",
-                description="Вы выполнили квест **«Богач»**!\nЗайдите в `/quests`, чтобы забрать награду.",
+                description="Задание выполнено!\nЗайдите в `/quests`, чтобы забрать награду.",
                 color=discord.Color.gold()
             )
             try:

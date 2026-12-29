@@ -1,4 +1,6 @@
+from core.quest_service import advance, pvp_result
 import discord
+from core.season import COIN
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
@@ -249,66 +251,75 @@ class BlackjackPvPView(discord.ui.View):
 
         if p1_score > 21 and p2_score > 21:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p1.id))
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p2.id))
+                await db.execute("UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?", (self.bet, self.p1.id))
+                await db.execute("UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?", (self.bet, self.p2.id))
+                await pvp_result(db, self.p1, self.p2, None)
                 await db.commit()
             text = "У обоих перебор! Ничья."
             color = discord.Color.light_grey()
 
         elif p1_score > 21:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
+                await db.execute("UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
+                await pvp_result(db, self.p1, self.p2, self.p2.id)
                 await db.commit()
             text = f"{self.p2.display_name} забирает банк!"
             color = discord.Color.green()
 
         elif p2_score > 21:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p1.id))
+                await db.execute("UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p1.id))
+                await pvp_result(db, self.p1, self.p2, self.p1.id)
                 await db.commit()
             text = f"{self.p1.display_name} забирает банк!"
             color = discord.Color.green()
 
         elif p1_score == 21 and p2_score == 21:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p1.id))
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p2.id))
+                await db.execute("UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?", (self.bet, self.p1.id))
+                await db.execute("UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?", (self.bet, self.p2.id))
+                await pvp_result(db, self.p1, self.p2, None)
                 await db.commit()
             text = "У обоих Блэкджек! Ничья."
             color = discord.Color.light_grey()
 
         elif p1_score == 21:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p1.id))
+                await db.execute("UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p1.id))
+                await pvp_result(db, self.p1, self.p2, self.p1.id)
                 await db.commit()
             text = f"{self.p1.display_name} собрал Блэкджек и забирает банк!"
             color = discord.Color.green()
 
         elif p2_score == 21:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
+                await db.execute("UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
+                await pvp_result(db, self.p1, self.p2, self.p2.id)
                 await db.commit()
             text = f"{self.p2.display_name} собрал Блэкджек и забирает банк!"
             color = discord.Color.green()
 
         elif p1_score > p2_score:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p1.id))
+                await db.execute("UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p1.id))
+                await pvp_result(db, self.p1, self.p2, self.p1.id)
                 await db.commit()
             text = f"{self.p1.display_name} побеждает! ({p1_score} против {p2_score})"
             color = discord.Color.green()
 
         elif p2_score > p1_score:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
+                await db.execute("UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?", (self.bet * 2, self.p2.id))
+                await pvp_result(db, self.p1, self.p2, self.p2.id)
                 await db.commit()
             text = f"{self.p2.display_name} побеждает! ({p2_score} против {p1_score})"
             color = discord.Color.green()
 
         else:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p1.id))
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (self.bet, self.p2.id))
+                await db.execute("UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?", (self.bet, self.p1.id))
+                await db.execute("UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?", (self.bet, self.p2.id))
+                await pvp_result(db, self.p1, self.p2, None)
                 await db.commit()
             text = f"Ничья! У обоих {p1_score} очков."
             color = discord.Color.light_grey()
@@ -403,11 +414,11 @@ class BlackjackPvPView(discord.ui.View):
         try:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute(
-                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    "UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?",
                     (self.bet, self.p1.id)
                 )
                 await db.execute(
-                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    "UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?",
                     (self.bet, self.p2.id)
                 )
                 await db.commit()
@@ -476,7 +487,7 @@ class ChangeBetModal(discord.ui.Modal, title="Изменить ставку"):
 
         embed = discord.Embed(
             title="⚔️ Встречное предложение!",
-            description=f"{interaction.user.mention} предлагает сыграть в Блэкджек на **{new_bet:,}** монет.\n\n{new_expected_user.mention}, вы согласны?",
+            description=f"{interaction.user.mention} предлагает сыграть в Блэкджек на **{new_bet:,}** {COIN}.\n\n{new_expected_user.mention}, вы согласны?",
             color=discord.Color.orange()
         )
 
@@ -521,16 +532,17 @@ class ChallengeView(discord.ui.View):
                 symbol, min_bet, max_bet, daily_limit = row
 
             if self.bet < min_bet or self.bet > max_bet:
-                await interaction.followup.send(f"❌ Ставка должна быть от {min_bet:,} до {max_bet:,}.", ephemeral=True)
+                await interaction.followup.send(f"❌ Ставка должна быть от {min_bet:,} до {max_bet:,} {COIN}.", ephemeral=True)
                 return
 
+            await db.execute("BEGIN IMMEDIATE")
             player_updates = []
             for player in [p1, p2]:
                 has_ludik_role = any(r.id == LUDIK_ROLE_ID for r in player.roles)
                 actual_limit = daily_limit * 2 if has_ludik_role else daily_limit
 
                 async with db.execute(
-                    "SELECT last_bj_date, bj_plays_today, balance FROM users WHERE user_id = ?",
+                    "SELECT last_bj_pvp_date, bj_pvp_plays_today, balance FROM users WHERE user_id = ?",
                     (player.id,)
                 ) as cursor:
                     row = await cursor.fetchone()
@@ -543,6 +555,7 @@ class ChallengeView(discord.ui.View):
                     plays_today = 0
 
                 if plays_today >= actual_limit:
+                    await db.rollback()
                     await interaction.followup.send(
                         f"❌ {player.mention} достиг дневного лимита в **{actual_limit}** игр PvP Блэкджек!",
                         ephemeral=True
@@ -550,8 +563,9 @@ class ChallengeView(discord.ui.View):
                     return
 
                 if bal < self.bet:
+                    await db.rollback()
                     await interaction.followup.send(
-                        f"❌ У {player.mention} недостаточно средств для ставки **{self.bet:,}**!",
+                        f"❌ У {player.mention} недостаточно средств для ставки **{self.bet:,}** {COIN}!",
                         ephemeral=True
                     )
                     return
@@ -561,15 +575,17 @@ class ChallengeView(discord.ui.View):
             for uid, d_str, new_plays, bet_amount in player_updates:
                 await db.execute(
                     """
-                    INSERT INTO users (user_id, balance, last_bj_date, bj_plays_today)
+                    INSERT INTO users (user_id, balance, last_bj_pvp_date, bj_pvp_plays_today)
                     VALUES (?, 0, ?, ?)
                     ON CONFLICT(user_id) DO UPDATE SET
-                        balance = balance - ?,
-                        last_bj_date = ?,
-                        bj_plays_today = ?
+                        eco_source='pvp',balance = balance - ?,
+                        last_bj_pvp_date = ?,
+                        bj_pvp_plays_today = ?
                     """,
                     (uid, d_str, new_plays, bet_amount, d_str, new_plays)
                 )
+                await advance(db, uid, "casino", member=p1 if uid==p1.id else p2,
+                              unique={"game_modes":"bj_pvp"})
 
             await db.commit()
 
@@ -666,7 +682,7 @@ class BlackjackPvP(commands.Cog):
         embed = discord.Embed(
             title="⚔️ Вызов на дуэль!",
             description=f"{interaction.user.mention} вызывает {opponent.mention} на игру в Блэкджек.\n\n"
-                        f"Ставка: **{bet:,}** монет.\n\n"
+                        f"Ставка: **{bet:,}** {COIN}.\n\n"
                         f"{opponent.mention}, ты принимаешь вызов?",
             color=discord.Color.blurple()
         )

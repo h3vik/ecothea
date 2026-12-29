@@ -1,5 +1,6 @@
 import time
 import discord
+from core.season import COIN
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
@@ -111,6 +112,9 @@ class WorkSettingsModal(discord.ui.Modal, title="Настройки команд
             await interaction.response.send_message("❌ Все значения должны быть целыми числами!", ephemeral=True)
             return
 
+        if not (work>0 and 0<min_p<=max_p and 0<=lucky<=71 and mult>=2):
+            await interaction.response.send_message("Проверьте размер награды и диапазон процентов. Шанс золотой смены - от 0 до 71%, множитель - от 2.",ephemeral=True)
+            return
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("""UPDATE settings SET work_reward = ?, work_min_percent = ?, work_max_percent = ?, work_lucky_chance = ?, work_lucky_multiplier = ? WHERE id = 1""", (work, min_p, max_p, lucky, mult))
             await db.commit()
@@ -163,7 +167,7 @@ class VoiceSettingsModal(discord.ui.Modal, title="Настройки награ�
             await db.execute("UPDATE settings SET voice_reward_amount = ?, voice_reward_interval = ? WHERE id = 1", (amount, interval_secs))
             await db.commit()
 
-        await interaction.response.send_message(f"✅ Настройки войса сохранены!\nВыдача: **{amount}** монет каждые **{interval_mins}** мин.", ephemeral=True)
+        await interaction.response.send_message(f"✅ Настройки войса сохранены!\nВыдача: **{amount}** {COIN} каждые **{interval_mins}** мин.", ephemeral=True)
 
 
 class SettingsView(discord.ui.View):

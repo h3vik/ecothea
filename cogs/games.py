@@ -1,4 +1,6 @@
+from core.quest_service import advance
 import discord
+from core.season import COIN
 import logging
 from discord.ext import commands
 from discord import app_commands
@@ -341,7 +343,7 @@ class TicTacToeView(discord.ui.View):
                 text = f"Вы победили! +{self.bet:,}"
                 color = discord.Color.green()
                 await db.execute(
-                    "UPDATE users SET balance = ? WHERE user_id = ?",
+                    "UPDATE users SET eco_source='games',balance = ? WHERE user_id = ?",
                     (new_balance, self.player.id)
                 )
             elif result == "draw":
@@ -349,7 +351,7 @@ class TicTacToeView(discord.ui.View):
                 text = "Ничья. Ставка возвращена."
                 color = discord.Color.light_grey()
                 await db.execute(
-                    "UPDATE users SET balance = ? WHERE user_id = ?",
+                    "UPDATE users SET eco_source='games',balance = ? WHERE user_id = ?",
                     (new_balance, self.player.id)
                 )
             else:
@@ -357,12 +359,15 @@ class TicTacToeView(discord.ui.View):
                 text = "Вы проиграли."
                 color = discord.Color.red()
 
+            if result=="win":
+                await advance(db, self.player.id, "ttt_win", member=self.player)
+                new_balance=(await db.execute_fetchall("SELECT balance FROM users WHERE user_id=?",(self.player.id,)))[0][0]
             await db.commit()
 
         file = await render_ttt_image(self.player, self.bot.user, self.board, None, text, line)
         embed = discord.Embed(description=text, color=color)
         embed.set_image(url="attachment://tictactoe_final_v6.png")
-        embed.set_footer(text=f"Баланс: {new_balance:,}")
+        embed.description=text+(f" {COIN}" if result=="win" else "")+f"\nБаланс **{new_balance:,}** {COIN}"
 
         if interaction.response.is_done():
             await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
@@ -381,7 +386,7 @@ class TicTacToeView(discord.ui.View):
         try:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute(
-                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    "UPDATE users SET eco_source='games',balance = balance + ? WHERE user_id = ?",
                     (self.bet, self.player.id)
                 )
                 await db.commit()
@@ -408,7 +413,7 @@ class Games(commands.Cog):
     async def tictactoe(self, interaction: discord.Interaction, bet: int):
         if _has_beggar_role(interaction.user):
             await interaction.response.send_message(
-                "❌ Роли **Нищий** запрещено играть в казино и ставки — сначала расплатитесь с долгами через `/work`!",
+                "❌ Роли **Нищий** запрещено играть в казино и ставки - сначала расплатитесь с долгами через `/work`!",
                 ephemeral=True
             )
             return
@@ -426,13 +431,13 @@ class Games(commands.Cog):
 
             has_ludik_role = any(r.id == LUDIK_ROLE_ID for r in interaction.user.roles)
             actual_limit = daily_limit * 2 if has_ludik_role else daily_limit
-            actual_max_bet = max_bet * 2 if has_ludik_role else max_bet
+            actual_max_bet = max_bet * 3 // 2 if has_ludik_role else max_bet
 
             if bet < min_bet:
-                await interaction.followup.send(f"❌ Минимальная ставка — **{min_bet:,}** {symbol}.", ephemeral=True)
+                await interaction.followup.send(f"❌ Минимальная ставка - **{min_bet:,}** {symbol}.", ephemeral=True)
                 return
             if bet > actual_max_bet:
-                await interaction.followup.send(f"❌ Максимальная ставка — **{actual_max_bet:,}** {symbol}.", ephemeral=True)
+                await interaction.followup.send(f"❌ Максимальная ставка - **{actual_max_bet:,}** {symbol}.", ephemeral=True)
                 return
 
             async with db.execute("SELECT ttt_wins_today, last_ttt_date, balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
@@ -461,35 +466,11 @@ class Games(commands.Cog):
 
             new_ttt_attempts = ttt_attempts + 1
             await db.execute(
-                "UPDATE users SET balance = balance - ?, ttt_wins_today = ?, last_ttt_date = ? WHERE user_id = ?",
+                "UPDATE users SET eco_source='games',balance = balance - ?, ttt_wins_today = ?, last_ttt_date = ? WHERE user_id = ?",
                 (bet, new_ttt_attempts, today, interaction.user.id)
             )
 
-            now = datetime.now()
-            today = now.strftime("%Y-%m-%d")
-            current_week = now.strftime("%Y-W%W")
-            current_month = now.strftime("%Y-%m")
-
-            async with db.execute("SELECT id, progress, target, is_completed, period, last_reset FROM user_quests WHERE user_id = ? AND quest_type = 'casino' AND is_completed = 0", (interaction.user.id,)) as q_cursor:
-                quests = await q_cursor.fetchall()
-
-            for q in quests:
-                q_id, progress, target, is_completed, period, last_reset = q
-                is_valid = False
-                if period == "daily" and last_reset == today:
-                    is_valid = True
-                elif period == "weekly" and last_reset == current_week:
-                    is_valid = True
-                elif period == "monthly" and last_reset == current_month:
-                    is_valid = True
-
-                if is_valid:
-                    new_progress = progress + 1
-                    if new_progress >= target:
-                        await db.execute("UPDATE user_quests SET progress = ?, is_completed = 1 WHERE id = ?", (target, q_id))
-                    else:
-                        await db.execute("UPDATE user_quests SET progress = ? WHERE id = ?", (new_progress, q_id))
-
+            await advance(db, interaction.user.id, "casino", member=interaction.user, unique={"game_modes":"ttt"})
             await db.commit()
 
         view = TicTacToeView(self.bot, bet, interaction.user, interaction.guild)

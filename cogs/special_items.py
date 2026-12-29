@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from core.season import COIN
 import time
 from typing import Optional
 
@@ -173,7 +174,7 @@ class ParasiteTargetsPickerView(discord.ui.View):
             )
             if active_now:
                 listed = "\n".join(
-                    f"{i + 1}. {_member_label(guild, int(t['user_id']))} — *{t.get('kind', 'цель')}*"
+                    f"{i + 1}. {_member_label(guild, int(t['user_id']))} - *{t.get('kind', 'цель')}*"
                     for i, t in enumerate(active_now)
                 )
                 msg = f"🎲 Включён случайный выбор из активных сегодня:\n{listed}"
@@ -227,12 +228,11 @@ class SpecialItemsView(discord.ui.View):
 
         if is_par:
             if is_max:
-                up_label = "Макс. ур. (5)"
+                up_label = "Макс. ур. (7)"
                 up_style = discord.ButtonStyle.secondary
                 up_disabled = True
             else:
-                rem = max(0, (item.get("next_level_earned") or 0) - int(item.get("parasite_earned") or 0))
-                up_label = f"Ещё {rem:,}".replace(",", " ")
+                up_label = "Как повысить уровень"
                 up_style = discord.ButtonStyle.secondary
                 up_disabled = False
 
@@ -240,13 +240,14 @@ class SpecialItemsView(discord.ui.View):
             up_btn.callback = self._on_upgrade
             self.add_item(up_btn)
 
-            targets_btn = discord.ui.Button(label="Цели", style=discord.ButtonStyle.secondary, row=0)
+            targets_btn = discord.ui.Button(label="Мои цели", style=discord.ButtonStyle.secondary, row=0)
             targets_btn.callback = self._on_targets
             self.add_item(targets_btn)
 
             can_pick_now = bool(item.get("can_pick"))
             pick_btn = discord.ui.Button(
-                label="Выбрать цели",
+                label="Сменить цели" if can_pick_now else "Выбор с ур. 4",
+                disabled=not can_pick_now,
                 style=discord.ButtonStyle.primary if can_pick_now else discord.ButtonStyle.secondary,
                 row=0,
             )
@@ -256,9 +257,9 @@ class SpecialItemsView(discord.ui.View):
             is_lvl5 = int(item.get("level") or 0) >= 5
             cur_mode = item.get("l5_mode") or "hybrid"
             if is_lvl5:
-                l5_label = "5 чат" if cur_mode == "five_chat" else "3 чат+войс"
+                l5_label = "Включить чат и голос" if cur_mode == "five_chat" else "Только чат"
             else:
-                l5_label = "Режим 5 ур."
+                l5_label = "Режим с ур. 5"
             l5_btn = discord.ui.Button(
                 label=l5_label,
                 style=discord.ButtonStyle.secondary,
@@ -267,7 +268,7 @@ class SpecialItemsView(discord.ui.View):
             )
             l5_btn.callback = self._on_switch_l5_mode
             self.add_item(l5_btn)
-        else:
+        elif not _is_vip_client_item(item) or not is_max:
             if is_max:
                 up_label = "Макс. уровень"
                 up_style = discord.ButtonStyle.secondary
@@ -292,7 +293,7 @@ class SpecialItemsView(discord.ui.View):
             row=nav_row,
         )
         prev_btn.callback = self._on_prev_item
-        self.add_item(prev_btn)
+        if multi:self.add_item(prev_btn)
 
         next_btn = discord.ui.Button(
             label="Вперёд ▶",
@@ -301,7 +302,7 @@ class SpecialItemsView(discord.ui.View):
             row=nav_row,
         )
         next_btn.callback = self._on_next_item
-        self.add_item(next_btn)
+        if multi:self.add_item(next_btn)
 
         close_btn = discord.ui.Button(label="Закрыть", style=discord.ButtonStyle.danger, row=nav_row)
         close_btn.callback = self._on_close
@@ -369,7 +370,7 @@ class SpecialItemsView(discord.ui.View):
         if is_par:
             earned = int(item.get("parasite_earned") or 0)
             l5_mode = item.get("l5_mode") or "hybrid"
-            cfg = get_parasite_level_config(earned, l5_mode=l5_mode)
+            cfg = get_parasite_level_config(earned,l5_mode,floor=item["level"])
             cur_eff = format_parasite_current_effect(cfg, earned, l5_mode)
             if is_max or cfg["next_level"] is None:
                 next_lvl = None
@@ -380,8 +381,11 @@ class SpecialItemsView(discord.ui.View):
                 next_lvl = cfg["next_level"]
                 next_goal = cfg["next_level_earned"]
                 next_eff = format_parasite_next_effect(next_lvl, next_goal)
+                if cfg["l5_mode"]=="five_chat":
+                    after = get_parasite_level_config(next_goal,"five_chat")
+                    next_eff = f"Чат 5 × {after['chat_pct']}% • Цель {next_goal:,}"
                 cost = max(0, int(next_goal or 0) - earned)
-                cost_label = "Требуется высосать:"
+                cost_label = "До нового уровня:"
             theme = "green"
         elif is_vip:
             cur_eff = _format_vip_effect(item, level)
@@ -395,7 +399,7 @@ class SpecialItemsView(discord.ui.View):
                 next_eff = _format_vip_effect(item, next_lvl)
                 cost = calc_upgrade_cost(item["base_cost"], item["cost_multiplier"], level)
                 cost_label = "Стоимость улучшения:"
-            theme = item.get("theme")
+            theme = "gold"
         else:
             cur_eff = format_effect(item["effect_template"], item["effect_per_level"], level)
             if is_max:
@@ -410,7 +414,7 @@ class SpecialItemsView(discord.ui.View):
                 cost_label = "Стоимость улучшения:"
             theme = item.get("theme")
 
-        asset_path = resolve_item_asset(item["item_id"], level)
+        asset_path = resolve_item_asset("vip_client" if is_vip else item["item_id"], level)
         cache_key = (
             item["item_id"],
             level,
@@ -443,7 +447,7 @@ class SpecialItemsView(discord.ui.View):
                 coin_path=COIN_PATH,
                 theme=theme,
                 item_id=item["item_id"],
-                is_parasite=is_par,
+                is_parasite=is_par, is_vip=is_vip and is_max,
             )
         except Exception as exc:
             log.exception("Ошибка рендера GIF для %s (lvl %s): %s", item["item_id"], level, exc)
@@ -555,15 +559,15 @@ class SpecialItemsView(discord.ui.View):
         if self.current.get("is_parasite"):
             earned = int(self.current.get("parasite_earned") or 0)
             l5_mode = self.current.get("l5_mode") or "hybrid"
-            cfg = get_parasite_level_config(earned, l5_mode=l5_mode)
+            cfg = get_parasite_level_config(earned,l5_mode,floor=self.current["level"])
             if cfg["next_level"] and cfg["next_level_earned"] is not None:
                 rem = max(0, int(cfg["next_level_earned"]) - earned)
                 error_msg = (
-                    f"🦠 **Паразит** прокачивается от суммы, которую он высосал.\n"
-                    f"Сейчас высосано: **{earned:,}** | Требуется высосать ещё: **{rem:,}**."
+                    f"🦠 Уровень Паразита растёт автоматически, когда его цели общаются. Тратить монеты не нужно.\n"
+                    f"Паразит уже принёс **{earned:,}** {COIN}. До следующего уровня осталось **{rem:,}** {COIN}."
                 ).replace(",", " ")
             else:
-                error_msg = "🦠 **Паразит** уже достиг максимального **5** уровня!"
+                error_msg = "🦠 **Паразит** уже достиг максимального **7** уровня!"
 
             if not await self.refresh_state():
                 self.stop()
@@ -614,7 +618,7 @@ class SpecialItemsView(discord.ui.View):
                             error_msg = f"Недостаточно средств для улучшения (нужно {cost:,}).".replace(",", " ")
                         else:
                             await db.execute(
-                                "UPDATE users SET balance = balance - ? WHERE user_id = ?",
+                                "UPDATE users SET eco_source='items',balance = balance - ? WHERE user_id = ?",
                                 (cost, self.author_id),
                             )
                             await db.execute(
@@ -655,11 +659,11 @@ class SpecialItemsView(discord.ui.View):
 
         if active_targets:
             targets_text = "\n".join(
-                f"{idx + 1}. {_member_label(guild, int(t['user_id']))} — *{t.get('kind', 'цель')}*"
+                f"{idx + 1}. {_member_label(guild, int(t['user_id']))} - *{t.get('kind', 'цель')}*"
                 for idx, t in enumerate(active_targets)
             )
         else:
-            targets_text = "Пока никого нет (нужны активные сегодня в чате)."
+            targets_text = "Пока нет целей. Они появятся, когда участники начнут общаться."
 
         if victims:
             victims_text = "\n".join(
@@ -667,11 +671,17 @@ class SpecialItemsView(discord.ui.View):
                 for v in victims
             )
         else:
-            victims_text = "Списаний пока не было."
+            victims_text = "Дохода пока не было."
 
-        embed = discord.Embed(title="🦠 Цели и жертвы Паразита", color=discord.Color.green())
+        embed = discord.Embed(title="🦠 Паразит • Активность целей", color=discord.Color.green())
+        async with aiosqlite.connect(DB_PATH,timeout=DB_TIMEOUT) as db:
+            daily=await db.execute_fetchall("SELECT parasite FROM eco_day WHERE uid=? AND day=date('now','localtime')",(self.author_id,))
+        earned=daily[0][0] if daily else 0
+        embed.description=(f"Сегодня **{earned:,}** {COIN} • Выплаты сейчас **{100 if earned<10000 else 50 if earned<20000 else 20}%**\n"
+            "До 10 000 - полная выплата, затем половина, с 20 000 - пятая часть.\n"
+            "Игроки не теряют монеты. Сообщения каждого участника приносят вам доход не чаще раза в 15 секунд. Шанс удвоить выплату - 15%.")
         embed.add_field(name="Текущие цели", value=targets_text, inline=False)
-        embed.add_field(name="С кого уже ушло", value=victims_text, inline=False)
+        embed.add_field(name="Доход по целям", value=victims_text, inline=False)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def _on_pick_targets(self, interaction: discord.Interaction):
@@ -682,7 +692,7 @@ class SpecialItemsView(discord.ui.View):
         item = self.current
         earned = int(item.get("parasite_earned") or 0)
         l5_mode = item.get("l5_mode") or "hybrid"
-        cfg = get_parasite_level_config(earned, l5_mode=l5_mode)
+        cfg = get_parasite_level_config(earned,l5_mode,floor=self.current["level"])
         if not cfg.get("can_pick"):
             await interaction.response.send_message(
                 "🔒 Ручной выбор целей открывается с **4 уровня** Паразита.",
@@ -737,13 +747,11 @@ class SpecialItemsView(discord.ui.View):
 
         file = await self.build_detail_gif_file()
         await self._apply_edit(interaction, attachments=[file] if file else [], view=self)
-        mode_text = (
-            "5 целей по 18% за чат (без заработка с войса)"
-            if saved_mode == "five_chat"
-            else "3 цели: 23% за чат + 20% за войс"
-        )
+        progress = self.current.get("parasite_earned",0)
+        cfg = get_parasite_level_config(progress,saved_mode,self.current["level"])
+        mode_text = format_parasite_current_effect(cfg,progress,saved_mode)
         try:
-            await interaction.followup.send(f"🔄 Режим 5 уровня изменён: **{mode_text}**.", ephemeral=True)
+            await interaction.followup.send(f"🔄 Режим изменён: **{mode_text}**.", ephemeral=True)
         except discord.HTTPException:
             pass
 
@@ -785,7 +793,7 @@ class SpecialItems(commands.Cog):
             SELECT inv.item_id, c.max_level
             FROM inventory inv
             JOIN special_items_catalog c ON lower(c.item_id) = lower(inv.item_id)
-            WHERE inv.user_id = ?
+            WHERE inv.user_id = ? AND NOT EXISTS (SELECT 1 FROM shop_items s WHERE s.id=inv.item_id AND s.role_id IS NOT NULL)
             """,
             (user_id,),
         ) as cur:
@@ -803,7 +811,6 @@ class SpecialItems(commands.Cog):
         for item_id, max_lvl in shop_rows:
             iid_str = str(item_id)
             if is_parasite_entry(iid_str):
-                await db.execute("DELETE FROM inventory WHERE user_id = ? AND item_id = ?", (user_id, item_id))
                 continue
 
             max_level = int(max_lvl or 1)
@@ -877,7 +884,7 @@ class SpecialItems(commands.Cog):
                 await self._sync_role_required_items(db, user_id)
 
                 async with db.execute(
-                    "SELECT COALESCE(balance, 0), COALESCE(parasite_earned, 0) FROM users WHERE user_id = ?",
+                    "SELECT COALESCE(balance, 0), COALESCE(parasite_earned, 0),par_floor FROM users WHERE user_id = ?",
                     (user_id,),
                 ) as cur:
                     u_row = await cur.fetchone()
@@ -886,7 +893,7 @@ class SpecialItems(commands.Cog):
                 l5_mode = await parasite_manager.get_l5_mode(db, user_id)
 
                 if has_role_now:
-                    par_cfg = get_parasite_level_config(parasite_earned, l5_mode=l5_mode)
+                    par_cfg = get_parasite_level_config(parasite_earned,l5_mode,floor=u_row[2])
                     par_level = int(par_cfg["level"])
                     await db.execute(
                         """
@@ -952,7 +959,7 @@ class SpecialItems(commands.Cog):
                     cost_multiplier=r[6],
                     effect_template=r[8],
                     balance=balance,
-                    parasite_earned=parasite_earned,
+                    parasite_earned=parasite_earned, floor=u_row[2],
                     l5_mode=l5_mode,
                     victims=victims,
                     active_targets=active_targets,
@@ -986,7 +993,7 @@ class SpecialItems(commands.Cog):
         items = await self._load_user_items(interaction.user.id)
         if not items:
             await interaction.edit_original_response(
-                content="У вас пока нет особых предметов. Купите их в магазине (`/shop`) или получите через `/special_admin`."
+                content="У вас пока нет особых предметов. Загляните в `/shop` или активируйте приз из `/inventory` через `/use`."
             )
             return
 

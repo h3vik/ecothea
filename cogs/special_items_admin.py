@@ -81,7 +81,7 @@ async def _upsert_catalog_safe(
 
 def _parasite_earned_for_level(target_level: int, current_earned: int = 0) -> int:
     """Подбирает минимальное parasite_earned, при котором get_parasite_level_config даёт target_level."""
-    lvl = max(1, min(5, int(target_level)))
+    lvl = max(1, min(7, int(target_level)))
     if lvl <= 1:
         return 0
 
@@ -443,23 +443,23 @@ class SpecialItemsAdmin(commands.Cog):
                     return
 
                 item_name = cat_row[0] if cat_row else "Паразит"
-                max_lvl = 5 if is_par else int(cat_row[1] or 5)
+                max_lvl = 7 if is_par else int(cat_row[1] or 5)
 
                 await db.execute("INSERT OR IGNORE INTO users (user_id, balance) VALUES (?, 0)", (member.id,))
 
                 if is_par:
                     async with db.execute(
-                        "SELECT COALESCE(parasite_earned, 0) FROM users WHERE user_id = ?",
+                        "SELECT COALESCE(parasite_earned, 0),par_floor FROM users WHERE user_id = ?",
                         (member.id,),
                     ) as cur:
                         p_row = await cur.fetchone()
                     cur_earned = int(p_row[0] or 0) if p_row else 0
-                    cur_lvl = int(get_parasite_level_config(cur_earned)["level"])
+                    cur_lvl = int(get_parasite_level_config(cur_earned,floor=p_row[1] if p_row else 0)["level"])
 
                     if is_reset:
                         new_earned = 0
                         await db.execute(
-                            "UPDATE users SET parasite_earned = 0, parasite_l5_mode = 'chat' WHERE user_id = ?",
+                            "UPDATE users SET par_floor=0, parasite_earned = 0, parasite_l5_mode = 'chat' WHERE user_id = ?",
                             (member.id,),
                         )
                         if hasattr(parasite_manager, "_random_cache") and isinstance(parasite_manager._random_cache, dict):
@@ -470,7 +470,7 @@ class SpecialItemsAdmin(commands.Cog):
                         desired_lvl = max(1, min(max_lvl, int(target_level)))
                         new_earned = _parasite_earned_for_level(desired_lvl, cur_earned)
                         await db.execute(
-                            "UPDATE users SET parasite_earned = ? WHERE user_id = ?",
+                            "UPDATE users SET par_floor=0, parasite_earned = ? WHERE user_id = ?",
                             (new_earned, member.id),
                         )
 
@@ -841,24 +841,24 @@ class SpecialItemsAdmin(commands.Cog):
                     return
 
                 item_name = cat_row[0] if cat_row else "Паразит"
-                max_lvl = 5 if is_par else int(cat_row[1] or 5)
+                max_lvl = 7 if is_par else int(cat_row[1] or 5)
                 inc = int(step or 1)
 
                 await db.execute("INSERT OR IGNORE INTO users (user_id, balance) VALUES (?, 0)", (member.id,))
 
                 if is_par:
                     async with db.execute(
-                        "SELECT COALESCE(parasite_earned, 0) FROM users WHERE user_id = ?",
+                        "SELECT COALESCE(parasite_earned, 0),par_floor FROM users WHERE user_id = ?",
                         (member.id,),
                     ) as cur:
                         p_row = await cur.fetchone()
                     cur_earned = int(p_row[0] or 0) if p_row else 0
-                    cur_lvl = int(get_parasite_level_config(cur_earned)["level"])
+                    cur_lvl = int(get_parasite_level_config(cur_earned,floor=p_row[1] if p_row else 0)["level"])
                     desired_lvl = max(1, min(max_lvl, cur_lvl + inc))
                     new_earned = max(cur_earned, _parasite_earned_for_level(desired_lvl, cur_earned))
                     actual_lvl = int(get_parasite_level_config(new_earned)["level"])
 
-                    await db.execute("UPDATE users SET parasite_earned = ? WHERE user_id = ?", (new_earned, member.id))
+                    await db.execute("UPDATE users SET par_floor=0, parasite_earned = ? WHERE user_id = ?", (new_earned, member.id))
                     await db.execute(
                         """
                         INSERT INTO user_special_items (user_id, item_id, level)

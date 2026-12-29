@@ -1,4 +1,5 @@
 import discord
+from core.season import COIN
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
@@ -51,12 +52,12 @@ class HackView(discord.ui.View):
             penalty = int(bal * 0.20)
             new_bal = max(0, bal - penalty)
             
-            await db.execute("UPDATE users SET balance = ?, last_rob = ? WHERE user_id = ?", (new_bal, time.time(), self.robber.id))
+            await db.execute("UPDATE users SET eco_source='crime',balance = ?, last_rob = ? WHERE user_id = ?", (new_bal, time.time(), self.robber.id))
             await db.commit()
 
         embed = discord.Embed(
             title="🚨 ПОЛИЦИЯ АЛАТЕИ!",
-            description=f"Вы слишком долго возились с сейфом. Полиция приехала и арестовала вас.\nВы оштрафованы на **{penalty:,}** монет (20% от баланса).",
+            description=f"Вы слишком долго возились с сейфом. Полиция приехала и арестовала вас.\nВы оштрафованы на **{penalty:,}** {COIN} (20% от баланса).",
             color=discord.Color.dark_red()
         )
 
@@ -99,13 +100,13 @@ class HackButton(discord.ui.Button):
                                 color=discord.Color.light_grey()
                             )
                         else:
-                            await db.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (stolen, view.target.id))
-                            await db.execute("UPDATE users SET balance = balance + ?, last_rob = ? WHERE user_id = ?", (stolen, time.time(), view.robber.id))
+                            await db.execute("UPDATE users SET eco_source='crime',balance = balance - ? WHERE user_id = ?", (stolen, view.target.id))
+                            await db.execute("UPDATE users SET eco_source='crime',balance = balance + ?, last_rob = ? WHERE user_id = ?", (stolen, time.time(), view.robber.id))
                             await db.commit()
 
                             embed = discord.Embed(
                                 title="💰 ОГРАБЛЕНИЕ УСПЕШНО!",
-                                description=f"Вы взломали сейф и забрали **{stolen:,}** монет у {view.target.mention}!",
+                                description=f"Вы взломали сейф и забрали **{stolen:,}** {COIN} у {view.target.mention}!",
                                 color=discord.Color.green()
                             )
                 
@@ -139,12 +140,12 @@ class HackButton(discord.ui.Button):
                 penalty = int(bal * 0.20)
                 new_bal = max(0, bal - penalty)
                 
-                await db.execute("UPDATE users SET balance = ?, last_rob = ? WHERE user_id = ?", (new_bal, time.time(), view.robber.id))
+                await db.execute("UPDATE users SET eco_source='crime',balance = ?, last_rob = ? WHERE user_id = ?", (new_bal, time.time(), view.robber.id))
                 await db.commit()
             
             embed = discord.Embed(
                 title="🚨 СИГНАЛИЗАЦИЯ!",
-                description=f"Вы нажали не ту кнопку. Сработала сигнализация, и вы сбежали, потеряв **{penalty:,}** монет (20% от баланса).",
+                description=f"Вы нажали не ту кнопку. Сработала сигнализация, и вы сбежали, потеряв **{penalty:,}** {COIN} (20% от баланса).",
                 color=discord.Color.dark_red()
             )
             

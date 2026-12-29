@@ -1,331 +1,310 @@
-import discord
-from discord.ext import commands
-from discord import app_commands
+"""Quest template library and weekly server settings. All changes target future rolls."""
+
 import aiosqlite
-import random
-from datetime import datetime
+import discord
+from discord import app_commands
+from discord.ext import commands
+
 from core.config import DB_PATH, DB_TIMEOUT
+from core.quest_catalog import CATALOG, LIMITS, LUCK, NAMES, BASE, UNIQUE
 
-# --- МОДАЛКА ДЛЯ ВВОДА ДАННЫХ КВЕСТА (5 ПОЛЕЙ) ---
-class QuestDetailsModal(discord.ui.Modal, title="Детали квеста"):
-    title_input = discord.ui.TextInput(label="Название", placeholder="Например: 💼 Работяга", max_length=50)
-    description = discord.ui.TextInput(label="Описание ({target}, {channel})", placeholder="Напишите {target} раз в {channel}", max_length=100)
-    targets = discord.ui.TextInput(label="Цели (мин, макс через запятую)", placeholder="2, 5", max_length=15)
-    rewards = discord.ui.TextInput(label="Награды (мин, макс через запятую)", placeholder="2000, 5000", max_length=20)
-    role_id = discord.ui.TextInput(label="ID роли (необязательно)", placeholder="Оставь пустым, если награда деньги", required=False, max_length=25)
+GROUPS = sorted({v[0] for k, v in CATALOG.items() if k not in LUCK})
+PAGE = 6
 
-    def __init__(self, quest_type, period, channel_id=None):
-        super().__init__()
-        self.quest_type = quest_type
-        self.period = period
-        self.channel_id = channel_id
 
-    async def on_submit(self, interaction: discord.Interaction):
-        try:
-            t_parts = self.targets.value.split(',')
-            min_t = int(t_parts[0].strip())
-            max_t = int(t_parts[1].strip()) if len(t_parts) > 1 else min_t
-            
-            r_parts = self.rewards.value.split(',')
-            r_min = int(r_parts[0].strip())
-            r_max = int(r_parts[1].strip()) if len(r_parts) > 1 else r_min
-            
-            r_id = int(self.role_id.value.strip()) if self.role_id.value.strip() else None
-        except (ValueError, IndexError):
-            await interaction.response.send_message("❌ Неверный формат! Проверь числа.", ephemeral=True)
-            return
+def connection():
+    return aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT)
 
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            async with db.execute("PRAGMA table_info(quest_templates)") as cursor:
-                columns = [col[1] for col in await cursor.fetchall()]
-                if "channel_id" not in columns:
-                    await db.execute("ALTER TABLE quest_templates ADD COLUMN channel_id INTEGER DEFAULT NULL")
-                    await db.commit()
 
-            await db.execute(
-                "INSERT INTO quest_templates (quest_type, title, description, min_target, max_target, reward_min, reward_max, reward_role_id, period, channel_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (self.quest_type, self.title_input.value, self.description.value, min_t, max_t, r_min, r_max, r_id, self.period, self.channel_id)
+def bounds(value, floor=1, ceiling=100000000):
+    numbers = [int(x.strip()) for x in value.split(",")]
+    if len(numbers) not in (1, 2) or not floor <= numbers[0] <= numbers[-1] <= ceiling:
+        raise ValueError
+    return numbers[0], numbers[-1]
+
+
+class Template(discord.ui.Modal):
+    def __init__(self, kind, period, row=None):
+        _, title, description, *targets = CATALOG[kind]
+        super().__init__(title=f"{NAMES[period]} · {title}"[:45])
+        self.kind, self.period, self.tid = kind, period, row[0] if row else None
+        target = targets[list(LIMITS).index(period)] or 1
+        reward = str(BASE[period])
+        channel = ""
+        if row:
+            _, _, title, description, lo, hi, rlo, rhi, role, ch, _, _ = row
+            target = f"{lo},{hi}"
+            reward = f"роль {role}" if role else f"{rlo},{rhi}"
+            channel = str(ch or "")
+        self.name_field = discord.ui.TextInput(label="Название", default=title[:50], max_length=50)
+        self.desc = discord.ui.TextInput(
+            label="Описание с {target} и {channel}",
+            style=discord.TextStyle.paragraph,
+            default=description[:160],
+            max_length=160,
+        )
+        self.target = discord.ui.TextInput(
+            label="Цель или интервал, например 2,5", default=str(target), max_length=23
+        )
+        self.reward = discord.ui.TextInput(
+            label="Монеты, диапазон или «роль ID»", default=reward, max_length=26
+        )
+        for field in (self.name_field, self.desc, self.target, self.reward):
+            self.add_item(field)
+        if kind == "chat":
+            self.channel = discord.ui.TextInput(
+                label="ID канала · пусто для всех", required=False, default=channel, max_length=20
             )
-            await db.commit()
-            
-        reward_text = f"Роль (ID: {r_id})" if r_id else "Деньги"
-        await interaction.response.send_message(f"✅ Шаблон **{self.title_input.value}** добавлен!", ephemeral=True)
+            self.add_item(self.channel)
 
-# --- НОВАЯ МОДАЛКА РЕДАКТИРОВАНИЯ (СТРОГО 5 ПОЛЕЙ) ---
-class EditQuestTemplateModal(discord.ui.Modal, title="Редактировать шаблон"):
-    quest_id = discord.ui.TextInput(label="ID шаблона", placeholder="Введите ID из списка", max_length=10)
-    new_title = discord.ui.TextInput(label="Новое название", placeholder="Оставь пустым, чтобы не менять", required=False, max_length=50)
-    new_desc = discord.ui.TextInput(label="Новое описание", placeholder="Оставь пустым, чтобы не менять", required=False, max_length=100)
-    new_targets = discord.ui.TextInput(label="Новые цели (мин, макс)", placeholder="Например: 3, 6", required=False, max_length=15)
-    new_rewards = discord.ui.TextInput(label="Новые награды или ID роли", placeholder="2000,5000 (деньги) или 123456789 (роль)", required=False, max_length=25)
-
-    async def on_submit(self, interaction: discord.Interaction):
+    async def on_submit(self, i):
         try:
-            q_id = int(self.quest_id.value)
-        except ValueError:
-            await interaction.response.send_message("❌ ID должен быть числом!", ephemeral=True)
-            return
-
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            # Проверяем существование
-            async with db.execute("SELECT id FROM quest_templates WHERE id = ?", (q_id,)) as cursor:
-                if not await cursor.fetchone():
-                    await interaction.response.send_message("❌ Шаблон с таким ID не найден!", ephemeral=True)
-                    return
-
-            updates = []
-            params = []
-
-            if self.new_title.value.strip():
-                updates.append("title = ?")
-                params.append(self.new_title.value.strip())
-            
-            if self.new_desc.value.strip():
-                updates.append("description = ?")
-                params.append(self.new_desc.value.strip())
-            
-            if self.new_targets.value.strip():
-                try:
-                    t_parts = self.new_targets.value.split(',')
-                    min_t = int(t_parts[0].strip())
-                    max_t = int(t_parts[1].strip()) if len(t_parts) > 1 else min_t
-                    updates.append("min_target = ?")
-                    params.append(min_t)
-                    updates.append("max_target = ?")
-                    params.append(max_t)
-                except (ValueError, IndexError):
-                    await interaction.response.send_message("❌ Неверный формат целей! Пример: 2, 5", ephemeral=True)
-                    return
-
-            if self.new_rewards.value.strip():
-                val = self.new_rewards.value.strip()
-                if "," in val:
-                    # Ввели деньги (мин, макс)
-                    try:
-                        r_parts = val.split(',')
-                        r_min = int(r_parts[0].strip())
-                        r_max = int(r_parts[1].strip()) if len(r_parts) > 1 else r_min
-                        updates.append("reward_min = ?")
-                        params.append(r_min)
-                        updates.append("reward_max = ?")
-                        params.append(r_max)
-                        updates.append("reward_role_id = NULL") # Сбрасываем роль, раз даем деньги
-                    except (ValueError, IndexError):
-                        await interaction.response.send_message("❌ Неверный формат наград (деньги)! Пример: 2000, 5000", ephemeral=True)
-                        return
-                else:
-                    # Ввели одиночное число (ID роли)
-                    try:
-                        r_id = int(val)
-                        updates.append("reward_role_id = ?")
-                        params.append(r_id)
-                        updates.append("reward_min = 0")
-                        updates.append("reward_max = 0") # Сбрасываем деньги, раз даем роль
-                    except ValueError:
-                        await interaction.response.send_message("❌ Неверный формат! Введи '2000,5000' для денег или ID роли числом.", ephemeral=True)
-                        return
-
-            if updates:
-                params.append(q_id)
-                query = f"UPDATE quest_templates SET {', '.join(updates)} WHERE id = ?"
-                await db.execute(query, params)
-                await db.commit()
-                await interaction.response.send_message(f"✅ Шаблон ID {q_id} успешно обновлен!", ephemeral=True)
+            k, p = self.kind, self.period
+            lo, hi = bounds(self.target.value)
+            if k in UNIQUE and hi > 64:
+                raise ValueError("Для разных объектов максимум 64.")
+            days = {"daily": 1, "weekly": 7, "monthly": 31}[p]
+            if (k.endswith(("_days", "_streak")) or k == "daily") and hi > days:
+                raise ValueError("Цель больше числа дней в периоде.")
+            if k == "social_mix" and (lo, hi) != (2, 2):
+                raise ValueError("Для двух форматов укажите цель 2.")
+            if hi > {"game_modes": 6, "earn_unique_sources": 5}.get(k, 100000000):
+                raise ValueError("Столько разных источников или режимов нет.")
+            reward = self.reward.value.strip().lower()
+            role = channel = None
+            if reward.startswith("роль "):
+                role = int(reward.split(maxsplit=1)[1])
+                obj = i.guild.get_role(role)
+                if not obj or not obj.is_assignable():
+                    raise ValueError("Бот не может выдать эту роль.")
+                rlo = rhi = 0
             else:
-                await interaction.response.send_message("❌ Ты ничего не изменил.", ephemeral=True)
-
-# --- ВЫБОР КАНАЛА ---
-class ChannelSelect(discord.ui.Select):
-    def __init__(self, guild, period):
-        self.period = period
-        options = [
-            discord.SelectOption(label=channel.name, value=str(channel.id), emoji="💬")
-            for channel in guild.text_channels
-        ][:25]
-        super().__init__(placeholder="Выберите канал для квеста...", min_values=1, max_values=1, options=options)
-
-    async def callback(self, interaction: discord.Interaction):
-        channel_id = int(self.values[0])
-        await interaction.response.send_modal(QuestDetailsModal("chat", self.period, channel_id))
-
-class SelectChannelView(discord.ui.View):
-    def __init__(self, guild, period):
-        super().__init__(timeout=120)
-        self.add_item(ChannelSelect(guild, period))
-
-# --- МЕНЮ ВЫБОРА ПЕРИОДА ---
-class SelectPeriodView(discord.ui.View):
-    def __init__(self, quest_type):
-        super().__init__(timeout=120)
-        self.quest_type = quest_type
-
-    @discord.ui.button(label="Ежедневный", style=discord.ButtonStyle.primary, emoji="📅")
-    async def daily(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if self.quest_type == "chat":
-            view = SelectChannelView(interaction.guild, "daily")
-            await interaction.response.send_message("Выбери канал для квеста:", view=view, ephemeral=True)
-        else:
-            await interaction.response.send_modal(QuestDetailsModal(self.quest_type, "daily"))
-
-    @discord.ui.button(label="Еженедельный", style=discord.ButtonStyle.secondary, emoji="📆")
-    async def weekly(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if self.quest_type == "chat":
-            view = SelectChannelView(interaction.guild, "weekly")
-            await interaction.response.send_message("Выбери канал для квеста:", view=view, ephemeral=True)
-        else:
-            await interaction.response.send_modal(QuestDetailsModal(self.quest_type, "weekly"))
-
-    @discord.ui.button(label="Ежемесячный", style=discord.ButtonStyle.danger, emoji="🗓️")
-    async def monthly(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if self.quest_type == "chat":
-            view = SelectChannelView(interaction.guild, "monthly")
-            await interaction.response.send_message("Выбери канал для квеста:", view=view, ephemeral=True)
-        else:
-            await interaction.response.send_modal(QuestDetailsModal(self.quest_type, "monthly"))
-
-# --- МЕНЮ ВЫБОРА ТИПА ---
-class SelectQuestTypeView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=120)
-
-    @discord.ui.button(label="Работа (work)", style=discord.ButtonStyle.primary, emoji="💼", row=0)
-    async def add_work(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("Выбери период:", view=SelectPeriodView("work"), ephemeral=True)
-
-    @discord.ui.button(label="Казино (casino)", style=discord.ButtonStyle.primary, emoji="🎰", row=0)
-    async def add_casino(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("Выбери период:", view=SelectPeriodView("casino"), ephemeral=True)
-
-    @discord.ui.button(label="Заработок (earn)", style=discord.ButtonStyle.success, emoji="💰", row=1)
-    async def add_earn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("Выбери период:", view=SelectPeriodView("earn"), ephemeral=True)
-
-    @discord.ui.button(label="Кейсы (case)", style=discord.ButtonStyle.success, emoji="📦", row=1)
-    async def add_case(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("Выбери период:", view=SelectPeriodView("case"), ephemeral=True)
-
-    @discord.ui.button(label="Донат (donate)", style=discord.ButtonStyle.danger, emoji="❤️", row=2)
-    async def add_donate(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("Выбери период:", view=SelectPeriodView("donate"), ephemeral=True)
-
-    @discord.ui.button(label="Банк (bank)", style=discord.ButtonStyle.secondary, emoji="🏦", row=2)
-    async def add_bank(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("Выбери период:", view=SelectPeriodView("bank"), ephemeral=True)
-
-    @discord.ui.button(label="Дейли (daily)", style=discord.ButtonStyle.secondary, emoji="🎁", row=3)
-    async def add_daily(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("Выбери период:", view=SelectPeriodView("daily"), ephemeral=True)
-
-    @discord.ui.button(label="Считалочка (chat)", style=discord.ButtonStyle.secondary, emoji="🔢", row=3)
-    async def add_chat(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("Выбери период:", view=SelectPeriodView("chat"), ephemeral=True)
-
-# --- ГЛАВНОЕ МЕНЮ КОНСТРУКТОРА ---
-class QuestBuilderMainView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=180)
-
-    @discord.ui.button(label="Создать квест", style=discord.ButtonStyle.success, emoji="➕", row=0)
-    async def create_quest(self, interaction: discord.Interaction, button: discord.ui.Button):
-        embed = discord.Embed(title="Шаг 1: Выбери тип квеста", description="Нажми на кнопку ниже, чтобы выбрать тип.", color=discord.Color.blurple())
-        await interaction.response.send_message(embed=embed, view=SelectQuestTypeView(), ephemeral=True)
-
-    @discord.ui.button(label="Список квестов", style=discord.ButtonStyle.secondary, emoji="📋", row=0)
-    async def list_quests(self, interaction: discord.Interaction, button: discord.ui.Button):
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            async with db.execute("PRAGMA table_info(quest_templates)") as cursor:
-                columns = [col[1] for col in await cursor.fetchall()]
-                if "channel_id" not in columns:
-                    await db.execute("ALTER TABLE quest_templates ADD COLUMN channel_id INTEGER DEFAULT NULL")
-                    await db.commit()
-
-            async with db.execute("SELECT id, title, quest_type, min_target, max_target, reward_min, reward_max, reward_role_id, period, channel_id FROM quest_templates") as cursor:
-                templates = await cursor.fetchall()
-
-        if not templates:
-            await interaction.response.send_message("❌ В базе нет шаблонов квестов.", ephemeral=True)
-            return
-
-        embed = discord.Embed(title="📋 Список шаблонов", color=discord.Color.blurple())
-        for t in templates:
-            reward_text = f"Роль (ID: {t[7]})" if t[7] else f"{t[5]:,}-{t[6]:,} монет"
-            channel_text = f"\nКанал: <#{t[9]}>" if t[9] else ""
-            embed.add_field(
-                name=f"ID: {t[0]} | {t[1]} ({t[8]})",
-                value=f"Тип: `{t[2]}`\nЦель: {t[3]}-{t[4]}\nНаграда: {reward_text}{channel_text}",
-                inline=False
+                rlo, rhi = bounds(reward, 1, 1000000)
+            if k == "chat" and self.channel.value.strip():
+                channel = int(self.channel.value)
+                if not isinstance(i.guild.get_channel(channel), discord.TextChannel):
+                    raise ValueError("Проверьте ID текстового канала.")
+            if not self.name_field.value.strip() or not self.desc.value.strip():
+                raise ValueError("Задайте название и описание.")
+        except (ValueError, IndexError) as err:
+            reason = (
+                str(err)
+                if str(err) and not str(err).startswith("invalid literal")
+                else "Проверьте положительные целые числа и порядок границ."
             )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    @discord.ui.button(label="Редактировать квест", style=discord.ButtonStyle.primary, emoji="✏️", row=1)
-    async def edit_quest(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(EditQuestTemplateModal())
-
-    @discord.ui.button(label="Удалить квест", style=discord.ButtonStyle.danger, emoji="🗑️", row=1)
-    async def delete_quest(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(DeleteQuestTemplateModal())
-
-class DeleteQuestTemplateModal(discord.ui.Modal, title="Удалить шаблон"):
-    quest_id = discord.ui.TextInput(label="ID шаблона", placeholder="Введите ID", max_length=10)
-
-    async def on_submit(self, interaction: discord.Interaction):
-        try:
-            q_id = int(self.quest_id.value)
-        except ValueError:
+            await i.response.send_message(reason, ephemeral=True)
             return
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            await db.execute("DELETE FROM quest_templates WHERE id = ?", (q_id,))
+        args = (self.name_field.value.strip(), self.desc.value.strip(), lo, hi, rlo, rhi, role, channel)
+        async with connection() as db:
+            if self.tid:
+                cur = await db.execute(
+                    """UPDATE quest_templates SET title=?,description=?,min_target=?,max_target=?,
+                    reward_min=?,reward_max=?,reward_role_id=?,channel_id=?,built_in=0
+                    WHERE id=? AND quest_type=? AND period=?""",
+                    (*args, self.tid, k, p),
+                )
+            else:
+                cur = await db.execute(
+                    """INSERT INTO quest_templates(title,description,min_target,max_target,
+                    reward_min,reward_max,reward_role_id,channel_id,quest_type,period)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                    (*args, k, p),
+                )
             await db.commit()
-        await interaction.response.send_message(f"✅ Шаблон ID {q_id} удален!", ephemeral=True)
+            text = (
+                f"Сохранён шаблон №{self.tid or cur.lastrowid}. Уже выданные задания не меняются."
+                if cur.rowcount
+                else "Шаблон уже удалён."
+            )
+        await i.response.send_message(text, ephemeral=True)
 
 
-# --- КОГ ---
+class GoalModal(discord.ui.Modal, title="Цели следующей недели"):
+    shifts = discord.ui.TextInput(label="Смены /work", placeholder="400", max_length=6)
+    chat = discord.ui.TextInput(label="Награды за чат", placeholder="2000", max_length=6)
+
+    async def on_submit(self, i):
+        try:
+            x, y = int(self.shifts.value), int(self.chat.value)
+            if not 1 <= x <= 40000 or not 1 <= y <= 40000:
+                raise ValueError
+        except ValueError:
+            await i.response.send_message("Допустимы числа от 1 до 40 000.", ephemeral=True)
+            return
+        async with connection() as db:
+            await db.execute("INSERT OR REPLACE INTO quest_rules VALUES(?,?,?)", (i.guild.id, x, y))
+            await db.commit()
+        await i.response.send_message(
+            f"При следующей генерации общих целей — {x} смен и {y} наград за чат.", ephemeral=True
+        )
+
+
+class Select(discord.ui.Select):
+    def __init__(self, key, row, title, items, selected=None):
+        super().__init__(
+            row=row,
+            placeholder=title,
+            options=[
+                discord.SelectOption(label=label[:100], value=str(code), default=code == selected)
+                for code, label in items
+            ],
+        )
+        self.key = key
+
+    async def callback(self, i):
+        val = self.values[0]
+        key = self.key
+        if key == "manage":
+            key, val = val.split(":")
+        if key == "new":
+            await i.response.send_modal(Template(val, self.view.period))
+        elif key == "edit":
+            row = next(r for r in self.view.data if r[0] == int(val))
+            await i.response.send_modal(Template(row[1], self.view.period, row))
+        elif key == "toggle":
+            row = next(r for r in self.view.data if r[0] == int(val))
+            async with connection() as db:
+                await db.execute(
+                    "UPDATE quest_templates SET enabled=? WHERE id=?", (int(not row[-1]), row[0])
+                )
+                await db.commit()
+            await self.view.update(i)
+        else:
+            setattr(self.view, self.key, val)
+            self.view.page = 0
+            await self.view.update(i)
+
+
+class Remove(discord.ui.Modal, title="Удалить свой шаблон"):
+    item = discord.ui.TextInput(label="ID пользовательского шаблона", max_length=12)
+
+    async def on_submit(self, i):
+        if not self.item.value.isdecimal():
+            return await i.response.send_message("Укажите ID числом.", ephemeral=True)
+        async with connection() as db:
+            cur = await db.execute(
+                "DELETE FROM quest_templates WHERE id=? AND built_in=0", (int(self.item.value),)
+            )
+            await db.commit()
+        await i.response.send_message(
+            "Удалено. Для обновления выберите период заново."
+            if cur.rowcount
+            else "Нет пользовательского шаблона с таким ID. Встроенные можно отключить.",
+            ephemeral=True,
+        )
+
+
+class Builder(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=600)
+        self.period = "daily"
+        self.group = "Доход"
+        self.page = 0
+
+    async def render(self):
+        for item in list(self.children):
+            if isinstance(item, Select):
+                self.remove_item(item)
+        keys = [k for k, v in CATALOG.items() if v[0] == self.group and k not in LUCK]
+        async with connection() as db:
+            marks = ",".join("?" for _ in keys)
+            rows = await db.execute_fetchall(
+                f"""SELECT id,quest_type,title,description,min_target,max_target,
+                    reward_min,reward_max,reward_role_id,channel_id,built_in,enabled FROM quest_templates
+                    WHERE period=? AND built_in>=0 AND quest_type IN ({marks}) ORDER BY id""",
+                (self.period, *keys),
+            )
+        pages = max(1, (len(rows) + PAGE - 1) // PAGE)
+        self.page = max(0, min(self.page, pages - 1))
+        self.back.disabled = self.page == 0
+        self.more.disabled = self.page == pages - 1
+        self.data = rows[self.page * PAGE : (self.page + 1) * PAGE]
+        self.add_item(Select("period", 0, "Период", NAMES.items(), self.period))
+        self.add_item(Select("group", 1, "Раздел", [(g, g) for g in GROUPS], self.group))
+        self.add_item(Select("new", 2, "Создать шаблон", [(k, f"{CATALOG[k][1]} · {k}") for k in keys]))
+        embed = discord.Embed(
+            title=f"Конструктор · {NAMES[self.period]} · {self.group}",
+            description="Свои шаблоны имеют приоритет над стандартными того же типа. Цены указаны до редкости и личного бонуса. Изменения действуют при новой выдаче.\n"
+            "В списке ниже выберите ✏️ для правки или переключатель для включения и отключения.",
+            color=0x638AEA,
+        )
+        choices = []
+        for tid, k, title, desc, lo, hi, rlo, rhi, role, ch, auto, on in self.data:
+            label = f"№{tid} · {title}"
+            reward = f"<@&{role}>" if role else f"{rlo}–{rhi}"
+            embed.add_field(
+                name=f"{'🟢' if on else '⏸'} {label} · {'базовый' if auto else 'свой'}",
+                value=f"{desc[:160]}\n`{k}` · {lo}–{hi} · 🎁 {reward} " + (f"<#{ch}>" if ch else ""),
+                inline=False,
+            )
+            choices.extend(
+                [
+                    (f"edit:{tid}", "✏️ " + label),
+                    (f"toggle:{tid}", ("⏸ Отключить " if on else "▶ Включить ") + label),
+                ]
+            )
+        if choices:
+            self.add_item(Select("manage", 3, "Изменить или переключить шаблон", choices))
+        embed.set_footer(
+            text=f"Страница {self.page + 1}/{pages} · Шаблонов в разделе {len(rows)} · Удача дня учитывается отдельно"
+        )
+        return embed
+
+    async def update(self, i):
+        await i.response.edit_message(embed=await self.render(), view=self)
+
+    @discord.ui.button(label="Назад", row=4)
+    async def back(self, i, button):
+        self.page -= 1
+        await self.update(i)
+
+    @discord.ui.button(label="Далее", row=4)
+    async def more(self, i, button):
+        self.page += 1
+        await self.update(i)
+
+    @discord.ui.button(label="Цели сервера", row=4, style=discord.ButtonStyle.primary)
+    async def goals(self, i, button):
+        await i.response.send_modal(GoalModal())
+
+    @discord.ui.button(label="Удалить", row=4, style=discord.ButtonStyle.danger)
+    async def delete(self, i, button):
+        await i.response.send_modal(Remove())
+
+
 class QuestBuilder(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @app_commands.command(name="quest_builder", description="Конструктор квестов (Админ)")
+    @app_commands.command(name="quest_builder", description="Шаблоны заданий и цели сервера")
     @app_commands.default_permissions(administrator=True)
+    @app_commands.guild_only()
     async def quest_builder(self, interaction: discord.Interaction):
-        embed = discord.Embed(title="🛠 Конструктор квестов", color=discord.Color.dark_purple())
-        await interaction.response.send_message(embed=embed, view=QuestBuilderMainView(), ephemeral=True)
+        view = Builder()
+        await interaction.response.send_message(embed=await view.render(), view=view, ephemeral=True)
 
-    @app_commands.command(name="resetquests", description="Сбросить квесты игроку (Админ)")
+    @app_commands.command(
+        name="resetquests", description="Заменить незавершённые задания без повторной выдачи наград"
+    )
     @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(member="Кому сбросить квесты? (Оставь пустым, чтобы сбросить всем)")
+    @app_commands.guild_only()
+    @app_commands.describe(member="Игрок или все игроки общей экономики, если оставить пустым")
     async def resetquests(self, interaction: discord.Interaction, member: discord.Member = None):
-        today = datetime.now().strftime("%Y-%m-%d")
-        current_week = datetime.now().strftime("%Y-W%W")
-        current_month = datetime.now().strftime("%Y-%m")
+        async with connection() as db:
+            uid = member.id if member else 0
+            await db.execute(
+                """INSERT INTO quest_resets VALUES(?,1)
+                ON CONFLICT(user_id) DO UPDATE SET revision=revision+1""",
+                (uid,),
+            )
+            await db.commit()
+        who = member.mention if member else "все игроки общей экономики"
+        await interaction.response.send_message(
+            f"При следующей активности обновятся незавершённые задания ({who}). "
+            "Прогресс действий, готовые награды, лимиты замен и контракты сохраняются.",
+            ephemeral=True,
+        )
 
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            async with db.execute("PRAGMA table_info(user_quests)") as cursor:
-                columns = [col[1] for col in await cursor.fetchall()]
-                if "template_id" not in columns:
-                    await db.execute("ALTER TABLE user_quests ADD COLUMN template_id INTEGER DEFAULT NULL")
-                    await db.commit()
-
-            if member:
-                await db.execute("DELETE FROM user_quests WHERE user_id = ?", (member.id,))
-                await db.commit()
-                
-                for period, count_needed, curr_reset in [("daily", 3, today), ("weekly", 1, current_week), ("monthly", 1, current_month)]:
-                    async with db.execute("SELECT id, quest_type, min_target, max_target, reward_min, reward_max, reward_role_id, channel_id FROM quest_templates WHERE period = ?", (period,)) as t_cursor:
-                        templates = await t_cursor.fetchall()
-                    if templates:
-                        for t in random.sample(templates, min(count_needed, len(templates))):
-                            t_id, q_type, min_t, max_t, r_min, r_max, r_id, ch_id = t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]
-                            target = random.randint(min_t, max_t)
-                            reward = random.randint(r_min, r_max) if not r_id else 0
-                            await db.execute("INSERT INTO user_quests (user_id, quest_type, target, reward, reward_role_id, period, last_reset, channel_id, template_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (member.id, q_type, target, reward, r_id, period, curr_reset, ch_id, t_id))
-                
-                await db.commit()
-                await interaction.response.send_message(f"✅ Квесты игрока {member.mention} успешно обновлены!", ephemeral=True)
-                
-            else:
-                await db.execute("DELETE FROM user_quests")
-                await db.commit()
-                await interaction.response.send_message("⚠️ Все квесты у всех игроков удалены. Новые сгенерируются автоматически при заходе в `/quests`.", ephemeral=True)
 
 async def setup(bot):
     await bot.add_cog(QuestBuilder(bot))

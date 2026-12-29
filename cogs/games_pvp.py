@@ -1,4 +1,6 @@
+from core.quest_service import advance, pvp_result
 import discord
+from core.season import COIN
 import logging
 from discord.ext import commands
 from discord import app_commands
@@ -275,8 +277,8 @@ class TicTacToePvPView(discord.ui.View):
 
         embed = discord.Embed(
             title=f"Ход: {turn_name}",
-            description=f"💰 **Банк:** {self.bet * 2:,} монет\n"
-                        f"🏆 **За победу:** +{self.bet:,} монет",
+            description=f"💰 **Банк:** {self.bet * 2:,} {COIN}\n"
+                        f"🏆 **За победу:** +{self.bet:,} {COIN}",
             color=discord.Color.blurple()
         )
         embed.set_image(url="attachment://tictactoe_pvp_final.png")
@@ -292,35 +294,38 @@ class TicTacToePvPView(discord.ui.View):
                 await db.execute(
                     """
                     INSERT INTO users (user_id, balance) VALUES (?, ?)
-                    ON CONFLICT(user_id) DO UPDATE SET balance = balance + ?
+                    ON CONFLICT(user_id) DO UPDATE SET eco_source='pvp',balance = balance + ?
                     """,
                     (self.p1.id, self.bet * 2, self.bet * 2)
                 )
+                await pvp_result(db, self.p1, self.p2, self.p1.id)
                 await db.commit()
-                text = f"🏆 {self.p1.display_name} побеждает!\n💰 Получено: **{self.bet * 2:,}** монет"
+                text = f"🏆 {self.p1.display_name} побеждает!\n💰 Получено: **{self.bet * 2:,}** {COIN}"
                 color = discord.Color.green()
             elif winner == "O":
                 await db.execute(
                     """
                     INSERT INTO users (user_id, balance) VALUES (?, ?)
-                    ON CONFLICT(user_id) DO UPDATE SET balance = balance + ?
+                    ON CONFLICT(user_id) DO UPDATE SET eco_source='pvp',balance = balance + ?
                     """,
                     (self.p2.id, self.bet * 2, self.bet * 2)
                 )
+                await pvp_result(db, self.p1, self.p2, self.p2.id)
                 await db.commit()
-                text = f"🏆 {self.p2.display_name} побеждает!\n💰 Получено: **{self.bet * 2:,}** монет"
+                text = f"🏆 {self.p2.display_name} побеждает!\n💰 Получено: **{self.bet * 2:,}** {COIN}"
                 color = discord.Color.green()
             else:
                 for uid in (self.p1.id, self.p2.id):
                     await db.execute(
                         """
                         INSERT INTO users (user_id, balance) VALUES (?, ?)
-                        ON CONFLICT(user_id) DO UPDATE SET balance = balance + ?
+                        ON CONFLICT(user_id) DO UPDATE SET eco_source='pvp',balance = balance + ?
                         """,
                         (uid, self.bet, self.bet)
                     )
+                await pvp_result(db, self.p1, self.p2, None)
                 await db.commit()
-                text = f"🤝 Ничья!\n🔄 Ставки возвращены по **{self.bet:,}** монет"
+                text = f"🤝 Ничья!\n🔄 Ставки возвращены по **{self.bet:,}** {COIN}"
                 color = discord.Color.light_grey()
 
         file = self._build_file(text, None, winner_line=line)
@@ -340,11 +345,11 @@ class TicTacToePvPView(discord.ui.View):
         try:
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
                 await db.execute(
-                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    "UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?",
                     (self.bet, self.p1.id)
                 )
                 await db.execute(
-                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    "UPDATE users SET eco_source='pvp',balance = balance + ? WHERE user_id = ?",
                     (self.bet, self.p2.id)
                 )
                 await db.commit()
@@ -403,7 +408,7 @@ class ChangeBetModal(discord.ui.Modal, title="Изменить ставку"):
 
         embed = discord.Embed(
             title="⚔️ Встречное предложение!",
-            description=f"{interaction.user.mention} предлагает сыграть на **{new_bet:,}** монет.\n\n{new_expected_user.mention}, вы согласны?",
+            description=f"{interaction.user.mention} предлагает сыграть на **{new_bet:,}** {COIN}.\n\n{new_expected_user.mention}, вы согласны?",
             color=discord.Color.orange()
         )
 
@@ -448,16 +453,17 @@ class ChallengeView(discord.ui.View):
                 min_bet, max_bet, daily_limit = row
 
             if self.bet < min_bet or self.bet > max_bet:
-                await interaction.followup.send(f"❌ Ставка должна быть от {min_bet:,} до {max_bet:,}.", ephemeral=True)
+                await interaction.followup.send(f"❌ Ставка должна быть от {min_bet:,} до {max_bet:,} {COIN}.", ephemeral=True)
                 return
 
+            await db.execute("BEGIN IMMEDIATE")
             player_updates = []
             for player in [p1, p2]:
                 has_ludik_role = any(r.id == LUDIK_ROLE_ID for r in player.roles)
                 actual_limit = daily_limit * 2 if has_ludik_role else daily_limit
 
                 async with db.execute(
-                    "SELECT last_ttt_date, ttt_wins_today, balance FROM users WHERE user_id = ?",
+                    "SELECT last_ttt_pvp_date, ttt_pvp_plays_today, balance FROM users WHERE user_id = ?",
                     (player.id,)
                 ) as cursor:
                     row = await cursor.fetchone()
@@ -470,15 +476,17 @@ class ChallengeView(discord.ui.View):
                     wins_today = 0
 
                 if wins_today >= actual_limit:
+                    await db.rollback()
                     await interaction.followup.send(
-                        f"❌ {player.mention} достиг дневного лимита в **{actual_limit}** побед в PvP Крестиках!",
+                        f"❌ {player.mention} достиг дневного лимита в **{actual_limit}** игр в PvP Крестиках!",
                         ephemeral=True
                     )
                     return
 
                 if bal < self.bet:
+                    await db.rollback()
                     await interaction.followup.send(
-                        f"❌ У {player.mention} недостаточно средств для ставки **{self.bet:,}**!",
+                        f"❌ У {player.mention} недостаточно средств для ставки **{self.bet:,}** {COIN}!",
                         ephemeral=True
                     )
                     return
@@ -488,15 +496,17 @@ class ChallengeView(discord.ui.View):
             for uid, d_str, new_wins, bet_amount in player_updates:
                 await db.execute(
                     """
-                    INSERT INTO users (user_id, balance, last_ttt_date, ttt_wins_today)
+                    INSERT INTO users (user_id, balance, last_ttt_pvp_date, ttt_pvp_plays_today)
                     VALUES (?, 0, ?, ?)
                     ON CONFLICT(user_id) DO UPDATE SET
-                        balance = balance - ?,
-                        last_ttt_date = ?,
-                        ttt_wins_today = ?
+                        eco_source='pvp',balance = balance - ?,
+                        last_ttt_pvp_date = ?,
+                        ttt_pvp_plays_today = ?
                     """,
                     (uid, d_str, new_wins, bet_amount, d_str, new_wins)
                 )
+                await advance(db, uid, "casino", member=p1 if uid==p1.id else p2,
+                              unique={"game_modes":"ttt_pvp"})
 
             await db.commit()
 
@@ -556,8 +566,8 @@ class TicTacToePvP(commands.Cog):
 
         embed = discord.Embed(
             title=f"Ход: {p1.display_name}",
-            description=f"💰 **Банк:** {bet * 2:,} монет\n"
-                        f"🏆 **За победу:** +{bet:,} монет",
+            description=f"💰 **Банк:** {bet * 2:,} {COIN}\n"
+                        f"🏆 **За победу:** +{bet:,} {COIN}",
             color=discord.Color.blurple()
         )
         embed.set_image(url="attachment://tictactoe_pvp_final.png")
@@ -582,7 +592,7 @@ class TicTacToePvP(commands.Cog):
         embed = discord.Embed(
             title="⚔️ Вызов на дуэль!",
             description=f"{interaction.user.mention} вызывает {opponent.mention} на игру в Крестики-Нолики.\n\n"
-                        f"Ставка: **{bet:,}** монет.\n\n"
+                        f"Ставка: **{bet:,}** {COIN}.\n\n"
                         f"{opponent.mention}, ты принимаешь вызов?",
             color=discord.Color.blurple()
         )

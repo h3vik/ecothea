@@ -1,4 +1,5 @@
 import discord
+from core.quest_service import advance
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
@@ -152,7 +153,7 @@ class AddMoneyModal(discord.ui.Modal, title="Добавить предмет с 
             price = int(self.item_price.value)
             add_balance = int(self.item_balance.value)
         except ValueError:
-            await interaction.response.send_message("❌ Цена и Кол-во монет должны быть числами!", ephemeral=True)
+            await interaction.response.send_message("❌ Цена и количество монет должны быть числами!", ephemeral=True)
             return
 
         message = self.item_message.value.strip() or None
@@ -354,7 +355,9 @@ class ItemBuyButton(discord.ui.Button):
         bal = user_balance or 0
         bank = bank_balance or 0
         p = price or 0
-        if is_beggar or "Нищий" in name:
+        if "Нищий" in name:
+            can_afford = bal >= p
+        elif is_beggar:
             can_afford = (bal + bank + BEGGAR_MAX_DEBT) >= p
         else:
             can_afford = bal >= p
@@ -405,6 +408,15 @@ class ItemBuyButton(discord.ui.Button):
 
             await db.execute("BEGIN IMMEDIATE")
             try:
+                current = await db.execute_fetchall(
+                    "SELECT name,price,role_id,add_balance,stock,expires_at FROM shop_items WHERE id=?", (item_id,))
+                if (not current or current[0][:4] != (name,price,role_id,add_balance)
+                        or (current[0][4] is not None and current[0][4]<=0)
+                        or (current[0][5] and current[0][5]<=time.time())):
+                    await db.rollback()
+                    await interaction.response.send_message("Товар изменился или закончился. Обновите магазин.", ephemeral=True)
+                    return
+                stock = current[0][4]
                 async with db.execute(
                     "SELECT COALESCE(balance, 0), COALESCE(bank_balance, 0), COALESCE(parasite_earned, 0) FROM users WHERE user_id = ?",
                     (interaction.user.id,)
@@ -418,7 +430,7 @@ class ItemBuyButton(discord.ui.Button):
 
                 balance, bank_balance, parasite_earned = int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
 
-                if not is_beggar and balance < price:
+                if (not is_beggar or "Нищий" in name) and balance < price:
                     await db.execute("ROLLBACK")
                     await interaction.response.send_message(f"❌ Недостаточно средств! Нужно: **{price:,}** {self.symbol}", ephemeral=True)
                     return
@@ -480,34 +492,38 @@ class ItemBuyButton(discord.ui.Button):
                     except discord.Forbidden:
                         pass
 
+                # Consumables apply their monetary effect in /use, not twice.
+                immediate = (add_balance or 0) if role_id or bought_parasite or "эликсир" in name.lower() else 0
                 if "Нищий" in name:
-                    new_balance = max(0, balance - price + (add_balance or 0))
+                    new_balance = max(0, balance - price + immediate)
                     new_bank = bank_balance - BEGGAR_MAX_DEBT
                 elif is_beggar:
                     if balance >= price:
-                        new_balance = balance - price + (add_balance or 0)
+                        new_balance = balance - price + immediate
                         new_bank = bank_balance
                     else:
                         deficit = price - balance
-                        new_balance = max(0, add_balance or 0)
+                        new_balance = max(0, immediate)
                         new_bank = bank_balance - deficit
                 else:
-                    new_balance = balance - price + (add_balance or 0)
+                    new_balance = balance - price + immediate
                     new_bank = bank_balance
 
                 await db.execute(
-                    "UPDATE users SET balance = ?, bank_balance = ? WHERE user_id = ?",
+                    "UPDATE users SET eco_source='shop',balance = ?, bank_balance = ? WHERE user_id = ?",
                     (new_balance, new_bank, interaction.user.id)
                 )
 
-                new_stock = self.stock
-                if self.stock is not None:
-                    new_stock = max(0, self.stock - 1)
+                new_stock = stock
+                if stock is not None:
+                    new_stock = stock - 1
                     await db.execute("UPDATE shop_items SET stock = ? WHERE id = ?", (new_stock, item_id))
 
                 if not role_id and not bought_parasite:
                     await db.execute("INSERT INTO inventory (user_id, item_id) VALUES (?, ?)", (interaction.user.id, item_id))
 
+                await advance(db, interaction.user.id, "shop_spend", price, member=interaction.user,
+                              unique={"shop_unique_buy":item_id})
                 await db.execute("COMMIT")
             except Exception:
                 await db.execute("ROLLBACK")
@@ -522,7 +538,7 @@ class ItemBuyButton(discord.ui.Button):
         if "Нищий" in name:
             embed.add_field(
                 name="⚠️ Внимание!",
-                value="Вы стали **Нищим**! Теперь вы можете фармить `/work` каждую минуту и вас нельзя ограбить, но ваш долг в **банке** составляет **-1,000,000**.",
+                value=f"Вы стали **Нищим**! Долг в банке вырос на 1 000 000 {self.symbol}. Работать можно каждую минуту. За 15 и 30 смен, а также за 2 ежедневных квеста вы получаете до 6 000 {self.symbol}. Предел премий за сезон - 900 000 {self.symbol}. Как только сумма в кошельке и банке достигнет нуля, премии и золотые смены отключатся до вайпа. Дальше каждая смена приносит 125 {self.symbol}.",
                 inline=False
             )
 
@@ -530,7 +546,7 @@ class ItemBuyButton(discord.ui.Button):
             role_txt = parasite_role.mention if parasite_role else f"ID `{PARASITE_ROLE_ID}`"
             embed.add_field(
                 name="🦠 Паразит активирован",
-                value=f"Роль {role_txt} выдана. Откройте `/items` для просмотра и для настройки.",
+                value=f"Роль {role_txt} выдана. Выберите цели и режим в `/items`.",
                 inline=False
             )
 

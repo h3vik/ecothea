@@ -5,9 +5,11 @@ from core.config import DB_PATH, DB_TIMEOUT
 log = logging.getLogger("ecothea.db")
 
 async def init_db():
+    from core import economy3
     log.info("Инициализация базы данных...")
     
     async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+        await economy3.backup(db, DB_PATH)
         # 🚀 ОПТИМИЗАЦИЯ: WAL-режим для предотвращения блокировок при 400+ людях
         await db.execute("PRAGMA journal_mode=WAL;")
         await db.execute("PRAGMA synchronous=NORMAL;")
@@ -200,24 +202,6 @@ async def init_db():
             if count == 0:
                 await db.execute("INSERT INTO jackpot (id, amount) VALUES (1, 1000)")
 
-        async with db.execute("SELECT COUNT(*) FROM quest_templates") as cursor:
-            count = (await cursor.fetchone())[0]
-            if count == 0:
-                default_templates = [
-                    ("casino", "🎰 Азартный", "Сыграйте {target} раз в казино", 3, 5, 2400, 4000, "daily"),
-                    ("work", "💼 Работяга", "Сделайте {target} раз `/work`", 2, 5, 2000, 5000, "daily"),
-                    ("earn", "💰 Экономист", "Заработайте {target} монет", 3000, 5000, 1800, 3000, "daily"),
-                    ("case", "📦 Коллекционер", "Откройте {target} шт. кейсов", 1, 3, 3000, 9000, "daily"),
-                    ("donate", "❤️ Меценат", "Пожертвуйте {target} монет", 3000, 5000, 1800, 3000, "daily"),
-                    ("bank", "🏦 Богач", "Положите {target} монет в банк", 5000, 10000, 3000, 6000, "daily"),
-                    ("daily", "🎁 Ежедневный", "Получите ежедневную награду `/daily`", 1, 1, 1500, 1500, "daily")
-                ]
-                await db.executemany(
-                    "INSERT INTO quest_templates (quest_type, title, description, min_target, max_target, reward_min, reward_max, period) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    default_templates
-                )
-                log.info("Шаблоны квестов по умолчанию добавлены.")
-
         # --- МИГРАЦИИ ---
         async with db.execute("PRAGMA table_info(users)") as cursor:
             columns = [col[1] for col in await cursor.fetchall()]
@@ -336,5 +320,47 @@ async def init_db():
             if "stock" not in columns: await db.execute("ALTER TABLE shop_items ADD COLUMN stock INTEGER DEFAULT NULL")
             if "expires_at" not in columns: await db.execute("ALTER TABLE shop_items ADD COLUMN expires_at REAL DEFAULT NULL")
 
+        await db.commit()
+        # PvP and solo have independently configured daily limits.
+        fields = {r[1] for r in await db.execute_fetchall("PRAGMA table_info(users)")}
+        for game in ("bj", "ttt"):
+            if f"{game}_pvp_plays_today" not in fields:
+                await db.execute(f"ALTER TABLE users ADD COLUMN {game}_pvp_plays_today INTEGER DEFAULT 0")
+            if f"last_{game}_pvp_date" not in fields:
+                await db.execute(f"ALTER TABLE users ADD COLUMN last_{game}_pvp_date TEXT DEFAULT ''")
+
+        await db.execute("CREATE TABLE IF NOT EXISTS case_boosts(user_id INTEGER,mult INTEGER,expires REAL)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_case_boosts ON case_boosts(user_id,expires)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_case_expiry ON case_boosts(expires)")
+        # Current claims are counted directly. Archive them exactly once upon removal.
+        await db.execute("CREATE TABLE IF NOT EXISTS quest_history(user_id INTEGER PRIMARY KEY,total INTEGER NOT NULL)")
+        await db.execute("""CREATE TRIGGER IF NOT EXISTS archive_quest_claim
+            AFTER DELETE ON user_quests WHEN OLD.is_completed=2
+            BEGIN
+                INSERT INTO quest_history(user_id,total) VALUES(OLD.user_id,1)
+                ON CONFLICT(user_id) DO UPDATE SET total=total+1;
+            END""")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_quests_user_period ON user_quests(user_id,period,quest_type)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_templates_period ON quest_templates(period)")
+        await db.commit()
+        from core.quest_schema import migrate
+        default_templates = [
+            ("casino", "🎰 Азартный", "Сыграйте {target} раз в казино", 3, 5, 2400, 4000, "daily"),
+            ("work", "💼 Работяга", "Сделайте {target} раз `/work`", 2, 5, 2000, 5000, "daily"),
+            ("earn", "💰 Экономист", "Заработайте {target} монет", 3000, 5000, 1800, 3000, "daily"),
+            ("case", "📦 Коллекционер", "Откройте {target} шт. кейсов", 1, 3, 3000, 9000, "daily"),
+            ("donate", "❤️ Меценат", "Пожертвуйте {target} монет", 3000, 5000, 1800, 3000, "daily"),
+            ("bank", "🏦 Богач", "Положите {target} монет в банк", 5000, 10000, 3000, 6000, "daily"),
+            ("daily", "🎁 Ежедневный", "Получите ежедневную награду `/daily`", 1, 1, 1500, 1500, "daily")
+        ]
+        await migrate(db, default_templates)
+        await db.commit()
+        await economy3.migrate(db)
+        await db.commit()
+        from core.season import migrate as seasonal_update
+        await seasonal_update(db)
+        await db.commit()
+        from core.exchange import migrate as exchange_update
+        await exchange_update(db)
         await db.commit()
     log.info("База данных готова к работе.")

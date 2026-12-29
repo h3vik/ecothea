@@ -16,18 +16,20 @@ VICTIM_ID = 743045383764049962
 
 PARASITE_CHAT_MSG_MIN = 140
 PARASITE_CHAT_MSG_MAX = 220
-PARASITE_CRIT_CHANCE = 12.0  # % шанс удвоить срез с цели
+PARASITE_CRIT_CHANCE = 15.0  # % шанс удвоить срез с цели
 PARASITE_CRIT_MULT = 2
 
 RANDOM_TARGET_TTL = 3600  # перебор случайных целей раз в час
 
 # (level, min_earned, chat_targets, chat_pct, voice_targets, voice_pct, can_pick, can_switch_mode)
 PARASITE_LEVELS = [
-    (1, 0,       1, 55, 0,  0,  False, False),
-    (2, 5_000,   2, 38, 0,  0,  False, False),
-    (3, 15_000,  3, 30, 0,  0,  False, False),
-    (4, 35_000,  3, 32, 2,  20, True,  False),
-    (5, 75_000,  3, 35, 3,  28, True,  True),
+    (1, 0,       1, 55, 1, 15, False, False),
+    (2, 15_000,  2, 40, 1, 20, False, False),
+    (3, 45_000,  3, 32, 2, 25, False, False),
+    (4, 90_000,  3, 35, 2, 35, True,  False),
+    (5, 150_000, 3, 38, 3, 40, True,  True),
+    (6, 250_000, 4, 35, 3, 45, True,  True),
+    (7, 400_000, 5, 32, 4, 50, True,  True),
 ]
 
 
@@ -53,13 +55,13 @@ def is_parasite_item(item_id: object, name: Optional[str] = None) -> bool:
     return False
 
 
-def get_parasite_level_config(earned: int, l5_mode: str = "hybrid") -> dict:
+def get_parasite_level_config(earned: int, l5_mode: str = "hybrid", floor: int = 0) -> dict:
     val = max(0, int(earned or 0))
     current = PARASITE_LEVELS[0]
     next_row = None
 
     for idx, row in enumerate(PARASITE_LEVELS):
-        if val >= row[1]:
+        if val >= row[1] or row[0] <= floor:
             current = row
             next_row = PARASITE_LEVELS[idx + 1] if idx + 1 < len(PARASITE_LEVELS) else None
         else:
@@ -74,19 +76,13 @@ def get_parasite_level_config(earned: int, l5_mode: str = "hybrid") -> dict:
     can_switch_mode = current[7]
     active_mode = (l5_mode or "hybrid").strip().lower()
 
-    if level == 5:
-        if active_mode in ("five_chat", "5_chat", "chat_5", "voice"):
-            active_mode = "five_chat"
-            chat_targets = 5
-            chat_pct = 26
-            voice_targets = 0
-            voice_pct = 0
-        else:
-            active_mode = "hybrid"
-            chat_targets = 3
-            chat_pct = 35
-            voice_targets = 3
-            voice_pct = 28
+    if level >= 5 and active_mode in ("five_chat", "5_chat", "chat_5", "voice"):
+        active_mode = "five_chat"
+        chat_targets = 5
+        chat_pct = {5:26,6:31,7:38}[level]
+        voice_targets = voice_pct = 0
+    else:
+        active_mode = "hybrid"
 
     return {
         "level": level,
@@ -106,10 +102,15 @@ def get_parasite_level_config(earned: int, l5_mode: str = "hybrid") -> dict:
 class ParasiteManager:
     def __init__(self):
         self._schema_ready = False
+        self._active_day = None
+        self._seen_today = set()
         # owner_id -> (expires_at, [target_user_ids])
         self._random_cache: dict[int, tuple[float, list[int]]] = {}
         # guild_id -> (expires_at, [member_ids_with_role])
         self._role_holders_cache: dict[int, tuple[float, list[int]]] = {}
+
+    def forget_holders(self):
+        self._role_holders_cache.clear()
 
     async def ensure_schema(self, db: aiosqlite.Connection) -> None:
         if self._schema_ready:
@@ -201,6 +202,11 @@ class ParasiteManager:
         if not user_id or user_id <= 0:
             return
         day = _today_key()
+        if day != self._active_day:
+            self._seen_today.clear()
+            self._active_day = day
+        if user_id in self._seen_today:
+            return
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT, isolation_level=None) as db:
             await self.ensure_schema(db)
             await db.execute(
@@ -214,6 +220,8 @@ class ParasiteManager:
                 "DELETE FROM parasite_chat_activity WHERE day_key != ?",
                 (day,),
             )
+
+        self._seen_today.add(user_id)
 
     async def get_today_chat_user_ids(self, db: aiosqlite.Connection) -> set[int]:
         await self.ensure_schema(db)
@@ -243,43 +251,15 @@ class ParasiteManager:
         vid = int(victim_id)
         amt = int(amount)
 
-        async with db.execute(
-            """
-            SELECT COALESCE(total_stolen, 0), COALESCE(chat_stolen, 0), COALESCE(voice_stolen, 0), COALESCE(hits, 0)
-            FROM parasite_victims
-            WHERE owner_id = ? AND victim_id = ?
-            """,
-            (oid, vid),
-        ) as cur:
-            existing = await cur.fetchone()
-
-        if existing:
-            new_total = int(existing[0] or 0) + amt
-            new_chat = int(existing[1] or 0) + chat_add
-            new_voice = int(existing[2] or 0) + voice_add
-            new_hits = int(existing[3] or 0) + 1
-            await db.execute(
-                """
-                UPDATE parasite_victims
-                SET total_stolen = ?,
-                    chat_stolen = ?,
-                    voice_stolen = ?,
-                    hits = ?,
-                    last_stolen_at = ?
-                WHERE owner_id = ? AND victim_id = ?
-                """,
-                (new_total, new_chat, new_voice, new_hits, now_ts, oid, vid),
-            )
-        else:
-            await db.execute(
-                """
-                INSERT INTO parasite_victims (
-                    owner_id, victim_id, total_stolen, chat_stolen, voice_stolen, hits, last_stolen_at
-                )
-                VALUES (?, ?, ?, ?, ?, 1, ?)
-                """,
-                (oid, vid, amt, chat_add, voice_add, now_ts),
-            )
+        await db.execute("""
+            INSERT INTO parasite_victims(owner_id,victim_id,total_stolen,chat_stolen,voice_stolen,hits,last_stolen_at)
+            VALUES(?,?,?,?,?,1,?)
+            ON CONFLICT(owner_id,victim_id) DO UPDATE SET
+                total_stolen=total_stolen+excluded.total_stolen,
+                chat_stolen=chat_stolen+excluded.chat_stolen,
+                voice_stolen=voice_stolen+excluded.voice_stolen,
+                hits=hits+1,last_stolen_at=excluded.last_stolen_at
+        """,(oid,vid,amt,chat_add,voice_add,now_ts))
 
     async def get_recent_victims(
         self,
@@ -415,7 +395,7 @@ class ParasiteManager:
             return []
 
         targets: list[int] = []
-        if VICTIM_ID != owner_id:
+        if VICTIM_ID != owner_id and not cfg["can_pick"] and guild and guild.get_member(VICTIM_ID):
             targets.append(VICTIM_ID)
 
         if cfg["can_pick"] and len(targets) < limit:
@@ -454,7 +434,7 @@ class ParasiteManager:
         result: list[dict] = []
         seen: set[int] = set()
 
-        if VICTIM_ID != owner_id and len(result) < limit:
+        if VICTIM_ID != owner_id and not cfg["can_pick"] and guild and guild.get_member(VICTIM_ID):
             result.append({"user_id": VICTIM_ID, "kind": "базовая"})
             seen.add(VICTIM_ID)
 
@@ -539,6 +519,9 @@ class ParasiteManager:
             return []
 
         payouts: list[tuple[int, int]] = []
+        known=self._role_holders_cache.get(guild.id)
+        if known and known[0]>time.monotonic() and not known[1]:
+            return []
 
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT, isolation_level=None) as db:
             await self.ensure_schema(db)
@@ -551,8 +534,6 @@ class ParasiteManager:
                 candidate_ids = await self._get_candidate_owner_ids(db, guild)
                 holder_ids = []
                 for uid in candidate_ids:
-                    if uid == source_user_id:
-                        continue
                     m = await self._resolve_role_member(guild, uid)
                     if m is not None:
                         holder_ids.append(m.id)
@@ -562,15 +543,14 @@ class ParasiteManager:
                 if owner_id == source_user_id:
                     continue
 
-                await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (owner_id,))
                 async with db.execute(
-                    "SELECT COALESCE(parasite_earned, 0) FROM users WHERE user_id = ?",
+                    "SELECT COALESCE(parasite_earned, 0),par_floor FROM users WHERE user_id = ?",
                     (owner_id,),
                 ) as cur:
                     row = await cur.fetchone()
                 parasite_earned = int(row[0] or 0) if row else 0
                 l5_mode = await self.get_l5_mode(db, owner_id)
-                cfg = get_parasite_level_config(parasite_earned, l5_mode=l5_mode)
+                cfg = get_parasite_level_config(parasite_earned, l5_mode=l5_mode, floor=row[1] if row else 0)
 
                 if source_type == "voice":
                     pct = int(cfg.get("voice_pct") or 0)
@@ -595,13 +575,6 @@ class ParasiteManager:
                     if PARASITE_CRIT_CHANCE > 0 and random.uniform(0, 100) <= PARASITE_CRIT_CHANCE:
                         share *= PARASITE_CRIT_MULT
                     payouts.append((owner_id, share))
-                    await self.record_victim_theft(
-                        db=db,
-                        owner_id=owner_id,
-                        victim_id=source_user_id,
-                        amount=share,
-                        source_type=source_type,
-                    )
 
         return payouts
 

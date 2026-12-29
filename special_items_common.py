@@ -10,24 +10,22 @@ import aiosqlite
 import discord
 
 from parasite_system import (
+    PARASITE_LEVELS,
     PARASITE_ITEM_ID,
     PARASITE_ROLE_ID,
     get_parasite_level_config,
 )
 from special_items_gif import render_special_item_gif
 
-ASSETS_DIR = Path("assets/special_items")
+ASSETS_DIR = Path(__file__).resolve().parent / "assets" / "special_items"
 COIN_PATH = "assets/coin.png"
 ITEM_ID_PATTERN = re.compile(r"^[a-z0-9_-]{1,64}$")
 PARASITE_CATALOG_ID = str(PARASITE_ITEM_ID)
 HUB_PAGE_SIZE = 6
 
 PARASITE_LEVEL_DESCRIPTIONS = {
-    1: "Чат: 1 цель по 50% (базовая жертва)",
-    2: "Чат: 2 цели по 30% (базовая + 1 из активных сегодня)",
-    3: "Чат: 3 цели по 23% (базовая + 2 из активных сегодня)",
-    4: "Чат: 3 цели по 23% (открыт ручной выбор целей)",
-    5: "3 цели: 23% чат + 20% войс (или 5 целей по 18% в чате)",
+    lvl: f"Чат {ct} × {cp}% • Голос {vt} × {vp}%"
+    for lvl,_,ct,cp,vt,vp,_,_ in PARASITE_LEVELS
 }
 
 
@@ -164,15 +162,10 @@ def format_parasite_current_effect(cfg: dict, parasite_earned: int, l5_mode: str
     chat_pct = int(cfg.get("chat_pct") or 0)
     voice_targets = int(cfg.get("voice_targets") or 0)
     voice_pct = int(cfg.get("voice_pct") or 0)
-    can_pick = bool(cfg.get("can_pick"))
-
-    if voice_pct > 0 and voice_targets > 0:
-        base = f"{plural_targets(chat_targets)}: {chat_pct}% чат + {voice_pct}% войс"
-    else:
-        base = f"Чат: {plural_targets(chat_targets)} по {chat_pct}%"
-
-    pick_suffix = " • ручной выбор" if can_pick else ""
-    return f"{base}{pick_suffix} | Высосано: {parasite_earned:,}".replace(",", " ")
+    base = f"Чат {chat_targets} × {chat_pct}%"
+    if voice_targets:
+        base += f" • Голос {voice_targets} × {voice_pct}%"
+    return f"{base} • Доход {parasite_earned:,}".replace(",", " ")
 
 
 def format_parasite_next_effect(next_level: Optional[int], next_goal: Optional[int]) -> Optional[str]:
@@ -275,16 +268,24 @@ async def ensure_special_items_schema(db: aiosqlite.Connection) -> None:
         INSERT OR IGNORE INTO special_items_catalog (
             item_id, name, description, max_level, base_cost, cost_multiplier, effect_per_level, effect_template, required_role_id
         )
-        VALUES (?, ?, ?, 5, 50000, 1.5, 10, ?, ?)
+        VALUES (?, ?, ?, 7, 50000, 1.5, 10, ?, ?)
         """,
         (
             PARASITE_CATALOG_ID,
             "Паразит",
-            "Особый паразит, питающий вас деньгами других участников (работает при наличии роли).",
+            "Когда выбранные игроки общаются, вы получаете монеты. Их баланс не уменьшается. Уровень растёт вместе с доходом.",
             "Процент с целей: {value}%",
             PARASITE_ROLE_ID,
         ),
     )
+
+
+    from core.season import VIP
+    await db.execute("""INSERT OR IGNORE INTO special_items_catalog
+        (item_id,name,description,max_level,base_cost,cost_multiplier,effect_per_level,effect_template,required_role_id)
+        SELECT 'vip_client','VIP-клиент','Получайте больше за /work, /daily и сообщения. Из нескольких ролей действует самая выгодная.',
+        1,0,1,0,'+{value}% к базовой награде',?
+        WHERE NOT EXISTS(SELECT 1 FROM special_items_catalog WHERE required_role_id=?)""",(VIP,VIP))
 
 
 async def upsert_catalog_item(
@@ -394,18 +395,19 @@ def build_parasite_item_payload(
     effect_template: Optional[str],
     balance: int,
     parasite_earned: int,
+    floor: int = 0,
     l5_mode: str = "hybrid",
     victims: Optional[list[dict]] = None,
     active_targets: Optional[list[dict]] = None,
 ) -> dict:
     clean_mode = (l5_mode or "hybrid").strip().lower()
-    cfg = get_parasite_level_config(parasite_earned, l5_mode=clean_mode)
+    cfg = get_parasite_level_config(parasite_earned, l5_mode=clean_mode,floor=floor)
     return {
         "item_id": item_id,
         "level": int(cfg["level"]),
         "name": name or "Паразит",
-        "description": description or "Особый паразит, питающий вас деньгами других участников.",
-        "max_level": 5,
+        "description": "Когда выбранные игроки общаются, вы получаете монеты. Их баланс не уменьшается. Уровень растёт вместе с доходом.",
+        "max_level": 7,
         "base_cost": int(base_cost or 50000),
         "cost_multiplier": float(cost_multiplier or 1.5),
         "effect_per_level": int(cfg["chat_pct"] or cfg["voice_pct"] or 10),

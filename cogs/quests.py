@@ -1,393 +1,591 @@
-import discord
-from discord.ext import commands, tasks
-from discord import app_commands
+"""Private, live Discord Components V2 quest board."""
+
+import logging
+from core.season import COIN, bonus
+from contextlib import closing
+from pathlib import Path
+from datetime import datetime
+
 import aiosqlite
-import random
-import uuid
-import time
-from datetime import datetime, timedelta
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from core import quest_guild as team
+from core import quest_service as service
 from core.config import DB_PATH, DB_TIMEOUT
+from core.quest_catalog import (
+    CATALOG,
+    CONTRACTS,
+    LIMITS,
+    PRICES,
+    RARITY,
+    RATES,
+    WEIGHTS,
+    deadlines,
+    describe,
+    periods,
+)
 
-COLOR_DAILY = discord.Color.blue()
-COLOR_WEEKLY = discord.Color.purple()
-COLOR_MONTHLY = discord.Color.red()
-COLOR_GOLDEN = discord.Color.gold()
-
-BANNER_DAILY = "https://cdn.discordapp.com/attachments/1565998014907027567/1568984812876857474/f0486fbe-d8a8-4115-8b31-c5469d4c715b.png"
-BANNER_WEEKLY = "https://cdn.discordapp.com/attachments/1570000999060607036/1571190161394630727/ad69a20e773903ad.png?ex=6af9d45d&is=6af882dd&hm=1250567492ec19fef33bee1f49bc617f264b923d35c0675d8a5c632628d187e3&"
-BANNER_MONTHLY = "https://cdn.discordapp.com/attachments/1570000999060607036/1571190186006683718/5d5586f7729c5106.png?ex=6af9d463&is=6af882e3&hm=84fb2d8f02293c9ede019243a662921d6753e2962ff25094688b12262c303c5c&"
-
-
-async def send_quest_completed_dm(bot: commands.Bot, user_id: int, quest_title: str, reward_text: str):
-    async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-        async with db.execute("SELECT COALESCE(notify_quests, 0) FROM users WHERE user_id = ?", (user_id,)) as cursor:
-            row = await cursor.fetchone()
-            if not row or row[0] != 1:
-                return
-
-    user = bot.get_user(user_id)
-    if user is None:
-        try:
-            user = await bot.fetch_user(user_id)
-        except Exception:
-            return
-
-    embed = discord.Embed(
-        title="🎉 Квест выполнен!",
-        description=(
-            f"Вы выполнили задание **«{quest_title}»**!\n"
-            f"🎁 Награда: {reward_text}\n\n"
-            f"Зайдите в `/quests`, чтобы забрать её."
-        ),
-        color=discord.Color.gold()
-    )
-    try:
-        await user.send(embed=embed)
-    except Exception:
-        pass
+log = logging.getLogger(__name__)
+STYLE = discord.ButtonStyle
+Text = discord.ui.TextDisplay
+Row = discord.ui.ActionRow
 
 
-async def _ensure_quest_owner(interaction: discord.Interaction, owner_id: int | None) -> bool:
-    if owner_id is not None and interaction.user.id != owner_id:
-        await interaction.response.send_message(
-            "❌ Это меню квестов принадлежит другому игроку! Вызовите `/quests`, чтобы открыть своё.",
-            ephemeral=True
-        )
-        return False
-    return True
+def number(n):
+    return f"{n:,}".replace(",", " ")
 
 
-def get_progress_bar(current, target):
-    if target == 0:
-        return "🟩" * 10
-    percent = min(1.0, current / target)
-    filled = int(percent * 10)
+def meter(n, total):
+    filled = min(10, n * 10 // max(1, total))
     return "🟩" * filled + "⬜" * (10 - filled)
 
 
-def get_time_left(period):
-    now = datetime.now()
-    if period == "daily":
-        reset_time = datetime(now.year, now.month, now.day) + timedelta(days=1)
-    elif period == "weekly":
-        days_ahead = 7 - now.weekday()
-        if days_ahead == 0:
-            days_ahead = 7
-        reset_time = now + timedelta(days=days_ahead)
-        reset_time = datetime(reset_time.year, reset_time.month, reset_time.day)
-    elif period == "monthly":
-        reset_time = datetime(now.year + 1, 1, 1) if now.month == 12 else datetime(now.year, now.month + 1, 1)
-    else:
-        return ""
-    diff = reset_time - now
-    return f"через {diff.days}д {diff.seconds // 3600}ч" if diff.days > 0 else f"через {diff.seconds // 3600}ч {(diff.seconds % 3600) // 60}м"
+class Button(discord.ui.Button):
+    def __init__(self, label, op, *args, style=STYLE.secondary, disabled=False):
+        super().__init__(label=label, style=style, disabled=disabled)
+        self.action = (op, *args)
+
+    async def callback(self, interaction):
+        await self.view.handle(interaction, *self.action)
 
 
-class ClaimQuestButton(discord.ui.Button):
-    def __init__(self, quest_id, reward_amount, reward_role_id, owner_id):
-        unique_id = str(uuid.uuid4())
-        super().__init__(style=discord.ButtonStyle.success, label="Забрать награду", emoji="🎁", custom_id=f"claim_{quest_id}_{unique_id}")
-        self.quest_id = quest_id
-        self.reward_amount = reward_amount
-        self.reward_role_id = reward_role_id
-        self.owner_id = owner_id
+class Menu(discord.ui.Select):
+    def __init__(self, op, title, choices, quote=None):
+        super().__init__(placeholder=title, options=choices)
+        self.op, self.quote = op, quote
 
-    async def callback(self, interaction: discord.Interaction):
-        owner_id = getattr(self.view, "user_id", self.owner_id)
-        if not await _ensure_quest_owner(interaction, owner_id):
-            return
-
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            async with db.execute(
-                "SELECT is_completed FROM user_quests WHERE id = ? AND user_id = ?",
-                (self.quest_id, interaction.user.id)
-            ) as cursor:
-                row = await cursor.fetchone()
-
-            if not row or row[0] != 1:
-                await interaction.response.send_message("❌ Этот квест еще не выполнен или награда уже забрана!", ephemeral=True)
-                return
-
-            role = None
-            if self.reward_role_id:
-                role = interaction.guild.get_role(self.reward_role_id) if interaction.guild else None
-                if role and isinstance(interaction.user, discord.Member):
-                    try:
-                        await interaction.user.add_roles(role)
-                    except discord.Forbidden:
-                        await interaction.response.send_message("❌ Бот не может выдать эту роль.", ephemeral=True)
-                        return
-                else:
-                    await interaction.response.send_message("❌ Роль не найдена на сервере.", ephemeral=True)
-                    return
-
-            final_reward = self.reward_amount
-            if self.reward_amount > 0:
-                async with db.execute("SELECT donate_boost_until FROM users WHERE user_id = ?", (interaction.user.id,)) as u_cursor:
-                    u_row = await u_cursor.fetchone()
-                    boost_until = u_row[0] if u_row else 0
-
-                role_ids = [r.id for r in getattr(interaction.user, "roles", [])]
-                has_role_mult = False
-                if role_ids:
-                    placeholders = ','.join('?' for _ in role_ids)
-                    async with db.execute(f"SELECT MAX(multiplier) FROM role_multipliers WHERE role_id IN ({placeholders})", role_ids) as r_cursor:
-                        r_row = await r_cursor.fetchone()
-                        if r_row and r_row[0] and r_row[0] > 100:
-                            has_role_mult = True
-
-                if time.time() < boost_until or has_role_mult:
-                    final_reward = int(self.reward_amount * 1.25)
-
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (final_reward, interaction.user.id))
-
-            await db.execute(
-                "UPDATE user_quests SET is_completed = 2 WHERE id = ? AND user_id = ?",
-                (self.quest_id, interaction.user.id)
-            )
-            await db.commit()
-
-            async with db.execute("SELECT currency_symbol FROM settings WHERE id = 1") as cursor:
-                sym_row = await cursor.fetchone()
-                symbol = sym_row[0] if sym_row else "🪙"
-
-        embed = discord.Embed(title="🎁 Награда получена!", color=discord.Color.green())
-        if self.reward_role_id and role:
-            embed.description = f"Вы получили роль {role.mention} за выполнение квеста!"
-        elif self.reward_amount > 0:
-            if final_reward > self.reward_amount:
-                embed.description = f"Вы забрали **{final_reward:,}** {symbol} за выполнение квеста!\n*(Базовая награда: {self.reward_amount:,}, применен буст x1.25)*"
-            else:
-                embed.description = f"Вы забрали **{final_reward:,}** {symbol} за выполнение квеста!"
-
-        self.disabled = True
-        await interaction.response.edit_message(view=self.view)
-        await interaction.followup.send(embed=embed, ephemeral=True)
+    async def callback(self, interaction):
+        await self.view.handle(interaction, self.op, self.values[0], self.quote)
 
 
-class QuestPageButton(discord.ui.Button):
-    def __init__(self, label, page_type, current_page, user_id, symbol, quests_data, notify_enabled):
-        style = discord.ButtonStyle.primary if page_type == current_page else discord.ButtonStyle.secondary
-        unique_id = str(uuid.uuid4())
-        super().__init__(style=style, label=label, custom_id=f"page_{page_type}_{unique_id}")
-        self.page_type, self.user_id, self.symbol, self.quests_data, self.notify_enabled = page_type, user_id, symbol, quests_data, notify_enabled
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+PERIODS = {
+    "daily": "📅 Ежедневные",
+    "weekly": "📆 Еженедельные",
+    "monthly": "🗓️ Ежемесячные",
+}
+PAGES = {
+    **PERIODS,
+    "contracts": "📜 Контракты",
+    "team": "🌍 Сервер",
+    "vault": "🎁 Бонусы",
+    "details": "📖 Правила",
+}
+COLORS = {
+    "daily": 0x4981E9,
+    "weekly": 0x9664EA,
+    "monthly": 0xED4948,
+    "contracts": 0xF09A32,
+    "team": 0x26A875,
+    "vault": 0xDB5099,
+    "details": 0x22A6B4,
+}
+EMOJI = {
+    "Работа": "💼",
+    "Доход": "💰",
+    "Игры": "🎲",
+    "Предметы": "📦",
+    "Общение": "💬",
+    "Банк": "🏦",
+}
+SIGNS = {
+    "daily": "🎁",
+    "donate": "❤️",
+    "voice_income": "🎙️",
+    "voice_minutes": "🎙️",
+    "casino": "🎰",
+    "parasite_income": "🦠",
+    "quest_complete": "📜",
+}
 
-    async def callback(self, interaction: discord.Interaction):
-        owner_id = getattr(self.view, "user_id", self.user_id)
-        if not await _ensure_quest_owner(interaction, owner_id):
-            return
 
-        new_view = QuestView(self.quests_data, self.symbol, self.user_id, self.notify_enabled, current_page=self.page_type)
-        await interaction.response.edit_message(view=new_view)
+LUCK_RULES = {
+    "work_lucky": "Получите золотую смену в `/work`.",
+    "work_return": "После неудачной смены успешно отработайте следующую.",
+    "case_item": "Получите предмет или роль из кейса.",
+    "fund_finish": "Сделайте взнос, с которым фонд наберёт нужную сумму.",
+    "pvp_win": "Победите другого игрока в PvP.",
+    "pvp_draw": "Сыграйте вничью в PvP.",
+    "roulette_win": "Выиграйте в рулетке.",
+    "bj_21": "Наберите ровно 21 очко в одиночном блэкджеке.",
+    "ttt_win": "Победите в одиночной игре в крестики-нолики.",
+    "coin_sides": "За один день выиграйте в монетку и за орла, и за решку. Порядок не важен.",
+}
 
 
-class ToggleNotifyButton(discord.ui.Button):
-    def __init__(self, user_id, is_enabled, quests_data, symbol, current_page):
-        label = "🔕 Отключить уведомления" if is_enabled else "🔔 Включить уведомления о выполнении"
-        style = discord.ButtonStyle.secondary if is_enabled else discord.ButtonStyle.success
-        unique_id = str(uuid.uuid4())
-        super().__init__(style=style, label=label, custom_id=f"toggle_notify_{user_id}_{unique_id}")
-        self.user_id, self.quests_data, self.symbol, self.current_page = user_id, quests_data, symbol, current_page
+def instruction(r):
+    k = r["quest_type"]
+    n = number(r["target"])
 
-    async def callback(self, interaction: discord.Interaction):
-        owner_id = getattr(self.view, "user_id", self.user_id)
-        if not await _ensure_quest_owner(interaction, owner_id):
-            return
+    def quantity(one, few, many):
+        count = int(r["target"])
+        form = (
+            many
+            if 11 <= count % 100 <= 14
+            else one
+            if count % 10 == 1
+            else few
+            if 2 <= count % 10 <= 4
+            else many
+        )
+        return f"**{n}** {form}"
 
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (self.user_id,))
-            async with db.execute("SELECT COALESCE(notify_quests, 0) FROM users WHERE user_id = ?", (self.user_id,)) as cursor:
-                row = await cursor.fetchone()
-                current_state = row[0] if row else 0
-
-            new_state = 0 if current_state == 1 else 1
-            await db.execute("UPDATE users SET notify_quests = ? WHERE user_id = ?", (new_state, self.user_id))
-            await db.commit()
-
-        if new_state == 1:
-            msg = "✅ Уведомления включены! Бот будет присылать вам сообщения выполненных квестах."
-        else:
-            msg = "🔕 Уведомления отключены. Теперь бот не будет вам писать о выполнении квестов."
-
-        new_view = QuestView(self.quests_data, self.symbol, self.user_id, bool(new_state), current_page=self.current_page)
-        await interaction.response.edit_message(view=new_view)
-        await interaction.followup.send(msg, ephemeral=True)
+    channel = f"в <#{r['channel_id']}>" if r["channel_id"] else "на сервере"
+    money = f"**{n}** {COIN}"
+    labels = {
+        "daily": "Заберите награду `/daily`" if n == "1" else f"Получите награду `/daily` за **{n}** дн.",
+        "work": f"Отработайте {quantity('смену', 'смены', 'смен')} через `/work`",
+        "work_income": f"Заработайте {money} через `/work`",
+        "earn": f"Заработайте {money}",
+        "chat": f"Напишите {quantity('сообщение', 'сообщения', 'сообщений')} {channel}",
+        "case": f"Откройте {quantity('кейс', 'кейса', 'кейсов')} в `/cases`",
+        "donate": f"Пожертвуйте в фонд {money}",
+        "bank": f"Внесите в банк {money}",
+        "work_success": f"Успешно завершите {quantity('смену', 'смены', 'смен')}",
+        "casino": f"Сыграйте {quantity('партию', 'партии', 'партий')} в казино",
+        "voice_minutes": f"Проведите в голосовых каналах **{n} мин** с собеседником",
+        "daily_streak": f"Забирайте `/daily` {quantity('день', 'дня', 'дней')} подряд",
+        "work_streak": f"Работайте {quantity('день', 'дня', 'дней')} подряд",
+        "chat_income": f"Заработайте в чате {money}",
+        "voice_income": f"Заработайте в голосовых каналах {money}",
+        "shop_spend": f"Потратьте в магазине {money}",
+        "parasite_income": f"Получите от Паразита {money}",
+        "chat_paid": f"Получите {quantity('выплату', 'выплаты', 'выплат')} за сообщения",
+        "pvp_unique": f"Число разных соперников в PvP - **{n}**",
+    }
+    text = (
+        describe(k, r["target"], r["channel_id"], r["text"])
+        .replace(" · ", " - ")
+        .replace("—", "-")
+        .replace("в в <#", "в <#")
+    )
+    return (
+        labels.get(k, text)
+        if r.get("builtin")
+        or r.get("template_id", 0) in (4, 8, 10, 11, 12, 13, 14, 15, 16)
+        or r["text"] == CATALOG.get(k, (None, None, None))[2]
+        or "в {channel}" in (r["text"] or "")
+        or k == "work_income"
+        else text
+    )
 
 
 class QuestView(discord.ui.LayoutView):
-    def __init__(self, quests_data, symbol, user_id, notify_enabled, current_page="daily"):
-        super().__init__(timeout=180)
-        self.quests_data, self.symbol, self.user_id = quests_data, symbol, user_id
-        self.notify_enabled, self.current_page = notify_enabled, current_page
-
-        has_golden = any(q.get("is_golden") for q in self.quests_data if q["period"] == current_page and q["is_completed"] != 2)
-        self.accent_color = COLOR_GOLDEN if has_golden else (COLOR_DAILY if current_page == "daily" else (COLOR_WEEKLY if current_page == "weekly" else COLOR_MONTHLY))
-
-        self.build_ui()
-
-    def build_ui(self):
-        self.clear_items()
-        components = []
-
-        current_banner = BANNER_DAILY if self.current_page == "daily" else (BANNER_WEEKLY if self.current_page == "weekly" else BANNER_MONTHLY)
-        if current_banner:
-            components.append(discord.ui.MediaGallery(discord.MediaGalleryItem(media=current_banner)))
-            components.append(discord.ui.Separator(visible=True))
-
-        components.append(discord.ui.TextDisplay("## 📜 Квесты\nВыполняйте задания, чтобы получать награды!"))
-        components.append(discord.ui.Separator(visible=True))
-
-        period_quests = [q for q in self.quests_data if q["period"] == self.current_page]
-        period_names = {"daily": "📅 Ежедневные", "weekly": "📆 Еженедельные", "monthly": "🗓️ Ежемесячные"}
-
-        if not period_quests:
-            components.append(discord.ui.TextDisplay(f"### {period_names[self.current_page]}\nУ вас нет активных квестов."))
+    def __init__(self, uid, page, state, rows, now, symbol, notify, goals, origin=None):
+        super().__init__(timeout=600)
+        self.user_id, self.page, self.symbol, self.now = uid, page, symbol, now
+        self.origin = page if page in LIMITS else origin or "daily"
+        key = "daily" if page == "swap" else page
+        self.banner = ASSETS / ("quests.webp" if key == "daily" else f"quests_{key}.webp")
+        parts = []
+        if self.banner.is_file():
+            parts.extend(
+                [
+                    discord.ui.MediaGallery(
+                        discord.MediaGalleryItem(media=f"attachment://{self.banner.name}")
+                    ),
+                    discord.ui.Separator(),
+                ]
+            )
+        if page in LIMITS:
+            parts.extend(self.calendar([r for r in rows if r["period"] == page]))
+            nav = Row(
+                Button(
+                    "🔕 Отключить уведомления" if notify else "🔔 Включить уведомления",
+                    "notify",
+                )
+            )
+            if page == "daily":
+                nav.add_item(Button("🔄 Заменить квест", "page", "swap"))
         else:
-            components.append(discord.ui.TextDisplay(f"### {period_names[self.current_page]} *(сброс {get_time_left(self.current_page)})*"))
-            for q in period_quests:
-                q_title = q["title"]
+            if page == "swap":
+                parts.extend(self.swaps(state, rows))
+            elif page == "vault":
+                parts.extend(self.vault(state))
+                parts.append(Row(Button("🍀 Удача дня", "page", "details")))
+            elif page == "details":
+                parts.extend(self.rules(state))
+            elif page == "contracts":
+                parts.extend(self.contracts(state))
+            elif page == "team":
+                parts.extend(self.server(goals))
+            nav = Row(Button("← К заданиям", "return", style=STYLE.primary))
+            parts.append(discord.ui.Separator())
+        choices = [
+            discord.SelectOption(
+                label=label.split(" ", 1)[1],
+                emoji=label.split(" ", 1)[0],
+                value=k,
+                default=k == page,
+            )
+            for k, label in PAGES.items()
+        ]
+        parts.append(Row(Menu("page", "Выберите раздел", choices)))
+        if page != "team":
+            parts.append(nav)
+        accent = COLORS[key]
+        self.add_item(discord.ui.Container(*parts, accent_colour=discord.Colour(accent)))
 
-                if q.get("is_golden"):
-                    q_title = f"🌟 **{q_title}** (ЗОЛОТОЙ)"
+    async def render(self, interaction, previous=None):
+        if previous == self.banner:
+            await interaction.edit_original_response(view=self)
+        elif self.banner.is_file():
+            with closing(discord.File(self.banner, filename=self.banner.name)) as banner:
+                await interaction.edit_original_response(view=self, attachments=[banner])
+        else:
+            await interaction.edit_original_response(view=self, attachments=[])
 
-                channel_mention = f"<#{q['channel_id']}>" if q.get('channel_id') else ""
-                try:
-                    q_desc = q["description"].format_map({"target": q["target"], "channel": channel_mention})
-                except Exception:
-                    q_desc = q["description"].replace("{channel}", "").replace(" в ", " ").format(target=q["target"]).strip()
+    def calendar(self, rows):
+        p = self.page
+        seconds = max(0, int((deadlines(self.now)[p] - self.now).total_seconds()))
+        days, hours, minutes = (
+            seconds // 86400,
+            seconds // 3600 % 24,
+            seconds // 60 % 60,
+        )
+        left = f"{days}д {hours}ч" if days else f"{hours}ч {minutes}м" if seconds >= 60 else "меньше минуты"
+        parts = [
+            Text("## 📜 Квесты\nВыполняйте задания, чтобы получать награды!"),
+            discord.ui.Separator(),
+            Text(f"### {PERIODS[p]} *(сброс через {left})*"),
+        ]
+        if not rows:
+            parts.append(Text("Пока нет доступных заданий."))
+        for r in rows:
+            k = r["quest_type"]
+            name = r["name"] or "Задание"
+            icon = SIGNS.get(k, EMOJI.get(CATALOG.get(k, ("",))[0], "📌"))
+            tier = 4 if r["is_golden"] else r["tier"]
+            mark = f"  {RARITY[tier]}" if tier else ""
+            heading = f"{icon} **{name}**{mark}" if name[0].isalnum() else f"**{name}**{mark}"
+            target = max(1, r["target"])
+            current = r["progress"]
+            status = ["", "  ·  Готово", "  ·  ✅ Получено"][r["is_completed"]]
+            payout = (
+                f"<@&{r['reward_role_id']}>"
+                if r["reward_role_id"]
+                else f"**{number(r['reward'])}** {self.symbol}"
+            )
+            parts.append(
+                Text(
+                    f"{heading}\n{instruction(r)}\n> {meter(current, target)}\n> {number(current)}/{number(target)}{status}\n> 🎁 Награда - {payout}"
+                )
+            )
+            if r["is_completed"] == 1:
+                parts.append(Row(Button("🎁 Забрать награду", "claim", r["id"], style=STYLE.success)))
+            parts.append(discord.ui.Separator())
+        return parts
 
-                status = "✅ **НАГРАДА ЗАБРАНА**" if q["is_completed"] == 2 else ("🎁 **ГОТОВО К ПОЛУЧЕНИЮ**" if q["is_completed"] == 1 else f"{q['progress']}/{q['target']}")
-                reward_text = f"<@&{q['reward_role_id']}>" if q['reward_role_id'] else f"**{q['reward']:,}** {self.symbol}"
+    def swaps(self, state, rows):
+        used = state["daily"].get("swaps", 0)
+        choices = [
+            discord.SelectOption(
+                label=r["name"][:100],
+                value=str(r["id"]),
+                description=RARITY[4 if r["is_golden"] else r["tier"]],
+            )
+            for r in rows
+            if r["period"] == "daily" and not r["is_completed"]
+        ]
+        parts = [
+            Text(
+                f"## 🔄 Замена ежедневного квеста\nИспользовано {used}/3. Редкость сохраняется.\nПервая замена бесплатная, следующие стоят 2 500 и 5 000 {self.symbol}."
+            )
+        ]
+        coupons = state.get("swap_tokens", 0)
+        if coupons:
+            parts.append(Text(f"🎟️ Купонов на платные замены - **{coupons}**"))
+        if choices and used < len(PRICES):
+            price = PRICES[used]
+            parts.append(
+                Row(
+                    Menu(
+                        "replace",
+                        "Заменить бесплатно"
+                        if not price
+                        else "Использовать купон"
+                        if coupons
+                        else f"Заменить за {number(price)} монет",
+                        choices,
+                        price,
+                    )
+                )
+            )
+        else:
+            parts.append(Text("Лимит исчерпан." if used >= len(PRICES) else "Нет незавершённых заданий."))
+        return parts
 
-                text = f"**{q_title}**\n{q_desc}\n> {get_progress_bar(q['progress'], q['target'])}\n> {status}\n> 🎁 Награда: {reward_text}"
-                components.append(discord.ui.TextDisplay(text))
+    def contracts(self, state):
+        def condition(k, t):
+            return "`" + describe(k, t).replace("`", "") + "`"
 
-                if q["is_completed"] == 1:
-                    row = discord.ui.ActionRow()
-                    row.add_item(ClaimQuestButton(q["id"], q["reward"], q["reward_role_id"], self.user_id))
-                    components.append(row)
-                components.append(discord.ui.Separator(visible=True))
+        parts = [
+            Text(
+                "## 📜 Контракты\nМожно взять один заказ. Завершите его и заберите оплату или дождитесь окончания срока."
+            )
+        ]
+        c = state.get("contract")
+        if c:
+            lines = [
+                f"### {c['name']}  ·  {number(c['coins'])} {self.symbol}",
+                "✅ Все условия выполнены" if c.get("complete") else f"Срок <t:{c['end']}:R>",
+            ]
+            if c.get("deposit"):
+                lines.append(
+                    f"Залог {number(c['deposit'])} {self.symbol} вернётся вместе с наградой. При просрочке он сгорит."
+                )
+            elif c.get("order"):
+                lines.append("Если срок истечёт, заказ сгорит. Дополнительного списания нет.")
+            for k, t in c["goals"].items():
+                n = c["progress"].get(k, 0)
+                lines.append(f"{'✅' if n >= t else '◽'} {condition(k, t)}  **{number(n)}/{number(t)}**")
+            parts.extend(
+                [
+                    Text("\n".join(lines)),
+                    Row(
+                        Button(
+                            "Получить выплату",
+                            "contract_pay",
+                            disabled=not c.get("complete"),
+                            style=STYLE.success,
+                        )
+                    ),
+                ]
+            )
+        else:
+            if state.get("expired_contract"):
+                old, fee = state["expired_contract"]
+                parts.append(
+                    Text(
+                        f"Срок «{old}» истёк."
+                        + (f" Потерян залог {number(fee)} {self.symbol}." if fee else "")
+                    )
+                )
+            parts.append(
+                Text(
+                    "При подписании вы оставляете залог. Успеете выполнить все условия - получите награду и залог обратно. Опоздаете - потеряете только залог. Засчитываются действия после подписания."
+                )
+            )
+            for code, (name, hours, pay, goals) in CONTRACTS.items():
+                details = "\n".join(f"• {condition(k, t)}" for k, t in goals.items())
+                parts.append(
+                    discord.ui.Section(
+                        Text(
+                            f"### {name} · {hours} ч\nНаграда **{number(bonus('deal', pay, self.now))}** {self.symbol} · Залог **{number(pay // 5)}** {self.symbol}\n{details}"
+                        ),
+                        accessory=Button("Подписать", code, style=STYLE.primary),
+                    )
+                )
+        return parts
 
-        pages_row = discord.ui.ActionRow()
-        pages_row.add_item(QuestPageButton("📅 Ежедневные", "daily", self.current_page, self.user_id, self.symbol, self.quests_data, self.notify_enabled))
-        pages_row.add_item(QuestPageButton("📆 Еженедельные", "weekly", self.current_page, self.user_id, self.symbol, self.quests_data, self.notify_enabled))
-        pages_row.add_item(QuestPageButton("🗓️ Ежемесячные", "monthly", self.current_page, self.user_id, self.symbol, self.quests_data, self.notify_enabled))
-        components.append(pages_row)
+    def server(self, goals):
+        parts = [
+            Text(
+                f"## 🌍 Общие цели недели\nЗаполните шкалу вместе до **100%**. Весь сервер получит прибавку **{team.BOOST}% от базовой суммы** за `/daily`, обычные смены и чат на **{team.HOURS} ч**. Два усиления одновременно не складываются.\n"
+                f"За каждую цель участники делят **{number(team.POOL)}** {self.symbol} по вкладу. Если ваш вклад 1%, вы получите {team.POOL // 100} {self.symbol}. Максимум на игрока - {number(team.MAX_SHARE)} {self.symbol}."
+            )
+        ]
+        can = False
+        for week, k, n, total, end, mine, paid, top in goals:
+            prev = " · прошлая неделя" if week != periods(self.now)["weekly"] else ""
+            amount = team.share(mine, total)
+            can |= bool(not paid and n >= total and mine)
+            leaders = (
+                " · ".join(
+                    f"{'Скрыт' if hidden else f'<@{uid}>'} - {100 * points / total:.2f}%"
+                    for uid, points, hidden in top
+                )
+                or "Ещё нет вкладов"
+            )
+            buff = f"\n⚡ Усиление до <t:{end}:t>" if end > self.now.timestamp() else ""
+            parts.append(
+                Text(
+                    f"### {team.GOALS[k]}{prev} · {100 * n // total}%\n{meter(n, total)} {number(n)}/{number(total)}\n"
+                    f"Ваш вклад - {100 * mine / total:.2f}% · {'получено' if paid else 'доля'} {amount} {self.symbol}{buff}\n"
+                    f"🏅 {leaders}"
+                )
+            )
+        parts.append(
+            Text(
+                "-# До закрытия цели учитываются выплаты за чат и до 15 смен в сутки от каждого игрока. Получить долю можно до конца следующей недели."
+            )
+        )
+        parts.append(Row(Button("Получить долю", "collect", style=STYLE.success, disabled=not can)))
+        return parts
 
-        notify_row = discord.ui.ActionRow()
-        notify_row.add_item(ToggleNotifyButton(self.user_id, self.notify_enabled, self.quests_data, self.symbol, self.current_page))
-        components.append(notify_row)
+    def vault(self, state):
+        prizes = state.get("medals", [])
+        return [
+            Text(
+                f"## 🎁 Награды за комплекты\n🔥 Полных дней подряд - {state.get('streak', 0)}\n"
+                f"📦 Кейсы дня - {state.get('chests', 0)} · 300–500 {self.symbol}\n"
+                f"💎 Редкие за неделю - {state.get('rare', 0)} · 1 200–1 800 {self.symbol}\n"
+                f"🔑 Золотые ключи - {state.get('keys', 0)} · каждый 7-й день серии\n"
+                "Ключ автоматически добавляет 1 400 к следующему кейсу дня. Кейсы комплектов не влияют на квесты."
+            ),
+            Row(
+                Button(
+                    "Открыть один кейс",
+                    "open",
+                    style=STYLE.success,
+                    disabled=not (state.get("chests") or state.get("rare")),
+                )
+            ),
+            Text(
+                f"🏅 **Медали месяца · {len(prizes)}**\n"
+                + (" · ".join(prizes[-12:]) or "Закройте все три задания месяца.")
+            ),
+        ]
 
-        self.add_item(discord.ui.Container(*components, accent_colour=self.accent_color))
+    def rules(self, state):
+        luck = state["daily"].get("luck")
+        prize = state["daily"].get("luck_paid", bonus("luck", 350, self.now))
+        status = (
+            f"✅ Сегодня вы уже получили **{prize} {self.symbol}**. Следующий бонус доступен завтра."
+            if luck
+            else f"Выполните **любое одно** условие из списка. Бот сам начислит **{prize} {self.symbol}**."
+        )
+        events = "\n".join(("✅ " if key == luck else "• ") + label for key, label in LUCK_RULES.items())
+        odds = "\n".join(
+            f"{name} - шанс {weight}%, награда **{number(10 * rate)}** {self.symbol}"
+            for name, weight, rate in zip(RARITY, WEIGHTS, RATES)
+        )
+        return [
+            Text(
+                "## 📖 Как получать награды\n"
+                "Выполняйте задания, даже если ещё не открывали `/quests`. Прогресс засчитывается автоматически. "
+                "Когда задание готово, нажмите **«Забрать награду»** до сброса. Оставшееся время указано над заданиями.\n\n"
+                "**Что считается заработком?** В заданиях «Заработайте монеты» учитываются выплаты за "
+                "`/work`, `/daily`, общение в чате и голосовых каналах, а также доход от Паразита."
+            ),
+            discord.ui.Separator(),
+            Text(
+                "### 🎁 За что дают кейсы и медали?\n"
+                "Выполните все задания одного периода. В разделе **«Бонусы»** появится награда за комплект.\n"
+                f"• {LIMITS['daily']} за день - кейс дня.\n"
+                f"• {LIMITS['weekly']} за неделю - редкий кейс.\n"
+                f"• {LIMITS['monthly']} за месяц - медаль.\n"
+                "Кейсы открываются кнопкой **«Открыть один кейс»**."
+            ),
+            discord.ui.Separator(),
+            Text(
+                f"### 🍀 Удача дня\n{status}\n"
+                "Бонус выдаётся **один раз в день**. Для получения кейса или медали он не нужен.\n\n" + events
+            ),
+            discord.ui.Separator(),
+            Text(
+                "### ⭐ Как редкость влияет на награду?\n"
+                "Когда вы получаете новый квест, бот случайно выбирает его редкость. "
+                "Процент показывает, как часто выпадает такая редкость. "
+                "Вот сколько монет даст ежедневное задание с базовой наградой **1 000**.\n\n"
+                + odds
+                + "\n\n**В задании уже указана сумма с учётом редкости. Для недельных и месячных заданий прибавка составляет от 0 до 55%. При позднем старте цель и награда могут уменьшиться.** "
+                "Если при получении награды у вас действует усиление за донат или есть роль с повышенным множителем, "
+                "бот добавит ещё **25%** один раз. Например, вместо 1 500 монет вы получите **1 875**."
+            ),
+        ]
 
+    async def interaction_check(self, i):
+        if i.user.id == self.user_id:
+            return True
+        await i.response.send_message("Откройте своё меню через /quests.", ephemeral=True)
+        return False
 
-async def ensure_quest_rows(db, user_id: int):
-    """Гарантирует, что у игрока есть актуальные квесты на все периоды.
-
-    Вызывается и из слеш-команды /quests, и из фонового цикла кога,
-    чтобы прогресс квестов отслеживался автоматически — без первого
-    запуска команды игроком.
-    """
-    now = datetime.now()
-    today, current_week, current_month = now.strftime("%Y-%m-%d"), now.strftime("%Y-W%W"), now.strftime("%Y-%m")
-
-    async with db.execute("PRAGMA table_info(user_quests)") as cursor:
-        columns = [col[1] for col in await cursor.fetchall()]
-        if "template_id" not in columns:
-            await db.execute("ALTER TABLE user_quests ADD COLUMN template_id INTEGER DEFAULT NULL")
-        if "channel_id" not in columns:
-            await db.execute("ALTER TABLE user_quests ADD COLUMN channel_id INTEGER DEFAULT NULL")
-        if "is_golden" not in columns:
-            await db.execute("ALTER TABLE user_quests ADD COLUMN is_golden INTEGER DEFAULT 0")
-    await db.commit()
-
-    await db.execute("INSERT OR IGNORE INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (user_id,))
-
-    await db.execute("DELETE FROM user_quests WHERE user_id = ? AND period = 'daily' AND last_reset != ?", (user_id, today))
-    await db.execute("DELETE FROM user_quests WHERE user_id = ? AND period = 'weekly' AND last_reset != ?", (user_id, current_week))
-    await db.execute("DELETE FROM user_quests WHERE user_id = ? AND period = 'monthly' AND last_reset != ?", (user_id, current_month))
-
-    for period, count_needed, curr_reset in [("daily", 3, today), ("weekly", 2, current_week), ("monthly", 1, current_month)]:
-        async with db.execute("SELECT COUNT(*) FROM user_quests WHERE user_id = ? AND period = ?", (user_id, period)) as cursor:
-            count = (await cursor.fetchone())[0]
-
-        if count == 0:
-            async with db.execute("PRAGMA table_info(quest_templates)") as cursor:
-                columns = [col[1] for col in await cursor.fetchall()]
-                if "channel_id" not in columns:
-                    await db.execute("ALTER TABLE quest_templates ADD COLUMN channel_id INTEGER DEFAULT NULL")
+    async def handle(self, i, op, *args):
+        await i.response.defer()
+        page = self.page
+        notice = None
+        try:
+            if op == "page":
+                page = args[0]
+            elif op == "return":
+                page = self.origin
+            elif op == "claim":
+                notice = await redeem(i.user, args[0])
+            elif op != "refresh":
+                async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+                    await db.execute("BEGIN IMMEDIATE")
+                    now = datetime.now()
+                    if op == "replace":
+                        notice = await service.replace(db, i.user, int(args[0]), args[1], now)
+                        page = "daily"
+                    else:
+                        notice = await service.action(db, i.user, op, now)
                     await db.commit()
+        except service.QuestError as exc:
+            notice = str(exc)
+        except discord.HTTPException:
+            notice = "Discord не выдал роль. Проверьте права бота и повторите получение."
+        view = await load_view(i.user, page, self.origin)
+        await view.render(i, self.banner)
+        if notice:
+            await i.followup.send(notice, ephemeral=True)
 
-            async with db.execute("SELECT id, quest_type, min_target, max_target, reward_min, reward_max, reward_role_id, channel_id FROM quest_templates WHERE period = ?", (period,)) as t_cursor:
-                templates = await t_cursor.fetchall()
-            if templates:
-                for t in random.sample(templates, min(count_needed, len(templates))):
-                    t_id, q_type, min_t, max_t, r_min, r_max, r_id, ch_id = t
-                    target = random.randint(min_t, max_t)
-                    reward = random.randint(r_min, r_max) if not r_id else 0
+    async def on_error(self, i, error, item):
+        log.exception("Quest board failure", exc_info=error)
+        send = i.followup.send if i.response.is_done() else i.response.send_message
+        await send(
+            "Не удалось обновить меню. Проверьте состояние через /quests.",
+            ephemeral=True,
+        )
 
-                    await db.execute("INSERT INTO user_quests (user_id, quest_type, target, reward, reward_role_id, period, last_reset, channel_id, template_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (user_id, q_type, target, reward, r_id, period, curr_reset, ch_id, t_id))
 
-    await db.commit()
+async def redeem(member, qid):
+    role_id = None
+    async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+        data = await db.execute_fetchall(
+            """SELECT reward_role_id,period,last_reset FROM user_quests
+            WHERE id=? AND user_id=? AND is_completed=1""",
+            (qid, member.id),
+        )
+        if not data or periods(datetime.now()).get(data[0][1]) != data[0][2]:
+            raise service.QuestError("Получение недоступно. Меню обновлено.")
+        role_id = data[0][0] or None
+        if role_id:
+            role = member.guild.get_role(role_id)
+            if not role:
+                raise service.QuestError("Роль отсутствует на этом сервере.")
+            if role not in member.roles:
+                await member.add_roles(role, reason="Получение награды за квест")
+        await db.execute("BEGIN IMMEDIATE")
+        notice = await service.claim(db, member, qid, datetime.now(), role_id)
+        await db.commit()
+        return notice
+
+
+async def load_view(member, page="daily", origin=None):
+    async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        now = datetime.now()
+        state, rows, _ = await service.sync(db, member.id, member, now, review=True)
+        symbol, notify = (
+            await db.execute_fetchall(
+                """SELECT currency_symbol,notify_quests FROM users,settings
+            WHERE users.user_id=? AND settings.id=1""",
+                (member.id,),
+            )
+        )[0]
+        goals = await team.dashboard(db, member.guild, member.id, now) if page == "team" else []
+        if page == "swap":
+            state["swap_tokens"] = (
+                await db.execute_fetchall("SELECT swap_tokens FROM users WHERE user_id=?", (member.id,))
+            )[0][0]
+        await db.commit()
+    return QuestView(member.id, page, state, rows, now, symbol, notify, goals, origin)
 
 
 class Quests(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.quest_sync_loop.start()
 
-    def cog_unload(self):
-        self.quest_sync_loop.cancel()
-
-    @tasks.loop(minutes=5)
-    async def quest_sync_loop(self):
-        await self.bot.wait_until_ready()
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            async with db.execute("SELECT user_id FROM users") as cursor:
-                user_ids = [row[0] for row in await cursor.fetchall()]
-            for user_id in user_ids:
-                try:
-                    await ensure_quest_rows(db, user_id)
-                except Exception:
-                    continue
-
-    @quest_sync_loop.error
-    async def quest_sync_loop_error(self, error):
-        print(f"Quests sync loop error: {error!r}")
-
-    @app_commands.command(name="quests", description="Посмотреть свои квесты")
+    @app_commands.command(name="quests", description="Задания, контракты, общие цели и бонусы")
+    @app_commands.guild_only()
     async def quests(self, interaction: discord.Interaction):
-        user_id = interaction.user.id
-
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            await ensure_quest_rows(db, user_id)
-
-            async with db.execute("SELECT currency_symbol FROM settings WHERE id = 1") as cursor:
-                row = await cursor.fetchone()
-                symbol = row[0] if row else "🪙"
-
-            async with db.execute("SELECT COALESCE(notify_quests, 0) FROM users WHERE user_id = ?", (user_id,)) as cursor:
-                row = await cursor.fetchone()
-                notify_enabled = bool(row[0]) if row else False
-
-            async with db.execute("""
-                SELECT u.id, u.quest_type, u.progress, u.target, u.is_completed, u.reward, u.reward_role_id, u.period, t.title, t.description, u.channel_id
-                FROM user_quests u
-                LEFT JOIN quest_templates t ON u.template_id = t.id
-                WHERE u.user_id = ?
-            """, (user_id,)) as cursor:
-                all_quests_raw = await cursor.fetchall()
-
-        quests_data = []
-        for q in all_quests_raw:
-            q_id, q_type, progress, target, is_completed, reward, reward_role_id, period, title, desc, channel_id = q
-            quests_data.append({
-                "id": q_id, "title": title if title else q_type, "description": desc if desc else "Выполните задание",
-                "progress": progress, "target": target, "is_completed": is_completed, "reward": reward,
-                "reward_role_id": reward_role_id, "period": period, "channel_id": channel_id
-            })
-
-        await interaction.response.send_message(view=QuestView(quests_data, symbol, user_id, notify_enabled, current_page="daily"))
+        await interaction.response.defer(ephemeral=True)
+        view = await load_view(interaction.user)
+        await view.render(interaction)
 
 
 async def setup(bot):

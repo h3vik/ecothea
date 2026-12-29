@@ -1,3 +1,5 @@
+from core.quest_service import advance
+import logging
 import discord
 from discord.ext import commands
 from discord import app_commands
@@ -124,33 +126,6 @@ def build_coinflip_gif(player_name: str, choice_name: str, bet: int) -> bytes:
     return gif_buffer.getvalue()
 
 
-async def advance_casino_quest(db, user_id: int):
-    now = datetime.now()
-    today = now.strftime("%Y-%m-%d")
-    current_week = now.strftime("%Y-W%W")
-    current_month = now.strftime("%Y-%m")
-
-    async with db.execute(
-        "SELECT id, progress, target, is_completed, period, last_reset FROM user_quests WHERE user_id = ? AND quest_type = 'casino' AND is_completed = 0",
-        (user_id,)
-    ) as q_cursor:
-        quests = await q_cursor.fetchall()
-
-    for q in quests:
-        q_id, progress, target, is_completed, period, last_reset = q
-        is_valid = (
-            (period == "daily" and last_reset == today)
-            or (period == "weekly" and last_reset == current_week)
-            or (period == "monthly" and last_reset == current_month)
-        )
-        if is_valid:
-            new_progress = progress + 1
-            if new_progress >= target:
-                await db.execute("UPDATE user_quests SET progress = ?, is_completed = 1 WHERE id = ?", (target, q_id))
-            else:
-                await db.execute("UPDATE user_quests SET progress = ? WHERE id = ?", (new_progress, q_id))
-
-
 class Coinflip(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -166,7 +141,7 @@ class Coinflip(commands.Cog):
     async def coinflip(self, interaction: discord.Interaction, bet: int, choice: app_commands.Choice[str]):
         if _has_beggar_role(interaction.user):
             await interaction.response.send_message(
-                "❌ Роли **Нищий** запрещено играть в казино — сначала расплатитесь с долгами через `/work`!",
+                "❌ Роли **Нищий** запрещено играть в казино - сначала расплатитесь с долгами через `/work`!",
                 ephemeral=True
             )
             return
@@ -189,13 +164,13 @@ class Coinflip(commands.Cog):
 
             has_ludik_role = any(r.id == LUDIK_ROLE_ID for r in interaction.user.roles)
             actual_limit = daily_limit * 2 if has_ludik_role else daily_limit
-            actual_max_bet = max_bet * 2 if has_ludik_role else max_bet
+            actual_max_bet = max_bet * 3 // 2 if has_ludik_role else max_bet
 
             if bet < min_bet:
-                await interaction.followup.send(f"❌ Минимальная ставка — **{min_bet:,}** {symbol}.", ephemeral=True)
+                await interaction.followup.send(f"❌ Минимальная ставка - **{min_bet:,}** {symbol}.", ephemeral=True)
                 return
             if bet > actual_max_bet:
-                await interaction.followup.send(f"❌ Максимальная ставка — **{actual_max_bet:,}** {symbol}.", ephemeral=True)
+                await interaction.followup.send(f"❌ Максимальная ставка - **{actual_max_bet:,}** {symbol}.", ephemeral=True)
                 return
 
             async with db.execute("SELECT last_coinflip_date, coinflip_plays_today, balance FROM users WHERE user_id = ?", (interaction.user.id,)) as cursor:
@@ -220,72 +195,84 @@ class Coinflip(commands.Cog):
                 await interaction.followup.send(f"❌ Недостаточно средств! Баланс: {balance:,} {symbol}", ephemeral=True)
                 return
 
-            await db.execute("UPDATE users SET balance = balance - ?, coinflip_plays_today = coinflip_plays_today + 1 WHERE user_id = ?", (bet, interaction.user.id))
-            await advance_casino_quest(db, interaction.user.id)
+            result = await db.execute("""UPDATE users SET eco_source='games',balance=balance-?,
+                coinflip_plays_today=coinflip_plays_today+1
+                WHERE user_id=? AND balance>=? AND coinflip_plays_today<?""",
+                (bet, interaction.user.id, bet, actual_limit))
+            if not result.rowcount:
+                await db.rollback()
+                await interaction.followup.send("Баланс или лимит изменился.", ephemeral=True)
+                return
+            roll = random.uniform(0, 100)
+
+            if roll <= 1.0:
+                final_img_name = "coin_edge.png"
+                result_text = "РЕБРО!"
+                is_edge = True
+
+                if choice_value == "edge":
+                    status_text = f"ДЖЕКПОТ! x10 (+{bet * 9:,})"
+                    is_win = True
+                    payout = bet * 10
+                else:
+                    status_text = f"Не повезло... -{bet:,}"
+                    is_win = False
+                    payout = 0
+            else:
+                is_edge = False
+                result = random.choice(["heads", "tails"])
+                final_img_name = "coin_eagle.png" if result == "heads" else "coin_tails.png"
+                result_text = "Орёл!" if result == "heads" else "Решка!"
+
+                if choice_value == result:
+                    is_win = True
+                    payout = bet * 2
+                    status_text = f"Победа! +{bet:,}"
+                else:
+                    is_win = False
+                    payout = 0
+                    status_text = f"Проигрыш... -{bet:,}"
+
+            modes = {"game_modes":"coinflip"}
+            if is_win and not is_edge:
+                modes["coin_sides"] = choice_value
+            await advance(db, interaction.user.id, "casino", member=interaction.user, unique=modes)
+            if payout:
+                await db.execute("UPDATE users SET eco_source='games',balance=balance+? WHERE user_id=?", (payout, interaction.user.id))
             await db.commit()
 
-        roll = random.uniform(0, 100)
+        try:
+            gif_bytes = await asyncio.to_thread(
+                build_coinflip_gif,
+                interaction.user.display_name,
+                choice_name,
+                bet
+            )
+            gif_buffer = io.BytesIO(gif_bytes)
 
-        if roll <= 1.0:
-            final_img_name = "coin_edge.png"
-            result_text = "РЕБРО!"
-            is_edge = True
+            file = discord.File(gif_buffer, filename="coinflip.gif")
+            embed = discord.Embed(color=discord.Color.blue())
+            embed.set_image(url="attachment://coinflip.gif")
 
-            if choice_value == "edge":
-                status_text = f"ДЖЕКПОТ! x10 (+{bet * 9:,})"
-                is_win = True
-                payout = bet * 10
-            else:
-                status_text = f"Не повезло... -{bet:,}"
-                is_win = False
-                payout = 0
-        else:
-            is_edge = False
-            result = random.choice(["heads", "tails"])
-            final_img_name = "coin_eagle.png" if result == "heads" else "coin_tails.png"
-            result_text = "Орёл!" if result == "heads" else "Решка!"
+            msg = await interaction.edit_original_response(embed=embed, attachments=[file])
 
-            if choice_value == result:
-                is_win = True
-                payout = bet * 2
-                status_text = f"Победа! +{bet:,}"
-            else:
-                is_win = False
-                payout = 0
-                status_text = f"Проигрыш... -{bet:,}"
+            await asyncio.sleep(5.0)
 
-        gif_bytes = await asyncio.to_thread(
-            build_coinflip_gif,
-            interaction.user.display_name,
-            choice_name,
-            bet
-        )
-        gif_buffer = io.BytesIO(gif_bytes)
+            img_final = draw_coin_frame(final_img_name, interaction.user.display_name, choice_name, bet, f"{result_text} {status_text}", is_win, is_edge)
 
-        if payout > 0:
-            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-                await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (payout, interaction.user.id))
-                await db.commit()
+            final_buffer = io.BytesIO()
+            img_final.save(final_buffer, format="PNG")
+            final_buffer.seek(0)
 
-        file = discord.File(gif_buffer, filename="coinflip.gif")
-        embed = discord.Embed(color=discord.Color.blue())
-        embed.set_image(url="attachment://coinflip.gif")
+            final_file = discord.File(final_buffer, filename="coinflip_result.png")
+            final_embed = discord.Embed(color=discord.Color.gold() if is_edge else (discord.Color.green() if is_win else discord.Color.red()))
+            final_embed.description=f"{result_text} {status_text} {symbol}"
+            final_embed.set_image(url="attachment://coinflip_result.png")
 
-        msg = await interaction.edit_original_response(embed=embed, attachments=[file])
-
-        await asyncio.sleep(5.0)
-
-        img_final = draw_coin_frame(final_img_name, interaction.user.display_name, choice_name, bet, f"{result_text} {status_text}", is_win, is_edge)
-
-        final_buffer = io.BytesIO()
-        img_final.save(final_buffer, format="PNG")
-        final_buffer.seek(0)
-
-        final_file = discord.File(final_buffer, filename="coinflip_result.png")
-        final_embed = discord.Embed(color=discord.Color.gold() if is_edge else (discord.Color.green() if is_win else discord.Color.red()))
-        final_embed.set_image(url="attachment://coinflip_result.png")
-
-        await msg.edit(embed=final_embed, attachments=[final_file])
+            await msg.edit(embed=final_embed, attachments=[final_file])
+        except Exception:
+            logging.getLogger(__name__).exception("Ошибка показа монетки")
+            await interaction.edit_original_response(content=f"{result_text} {status_text} {symbol}", embed=None, attachments=[])
 
 
 async def setup(bot):

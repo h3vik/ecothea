@@ -1,4 +1,5 @@
 import discord
+from core.season import COIN
 from discord.ext import commands
 from discord import app_commands
 import aiosqlite
@@ -115,7 +116,7 @@ class ResetSeasonModal(discord.ui.Modal, title="Подтверждение сб�
                 )
             """)
 
-            async with db.execute("SELECT user_id, balance FROM users ORDER BY balance DESC LIMIT 10") as cursor:
+            async with db.execute("SELECT user_id, COALESCE(balance,0)+COALESCE(bank_balance,0) AS capital FROM users ORDER BY capital DESC, user_id LIMIT 10") as cursor:
                 top_players = await cursor.fetchall()
 
             for rank, (uid, bal) in enumerate(top_players, 1):
@@ -155,10 +156,12 @@ class ResetSeasonModal(discord.ui.Modal, title="Подтверждение сб�
 
             # 🚀 ДОБАВЛЕН СБРОС ДЛЯ ПАРАЗИТА
             await db.execute("""
-                UPDATE users SET 
+                UPDATE users SET eco_source='wipe',
                     balance = 0, bank_balance = 0, last_daily = 0, last_work = 0, last_rob = 0, 
                     last_chat_reward = 0, donated = 0, donate_boost_until = 0, last_donate = 0, 
                     tickets = 0, bj_plays_today = 0, ttt_wins_today = 0, cases_opened = 0,
+                    bj_pvp_plays_today = 0, ttt_pvp_plays_today = 0, coinflip_plays_today = 0,
+                    roulette_plays_today = 0, beggar_golden_boost_until = 0, donate_boost_mult = 0,
                     parasite_earned = 0, has_parasite_role_ever = 0
             """)
 
@@ -172,6 +175,12 @@ class ResetSeasonModal(discord.ui.Modal, title="Подтверждение сб�
                 await db.execute("DELETE FROM inventory")
 
             await db.execute("DELETE FROM user_quests")
+            await db.execute("INSERT INTO quest_resets VALUES(-1,1) ON CONFLICT(user_id) DO UPDATE SET revision=revision+1")
+            await db.execute("DELETE FROM quest_goals")
+            await db.execute("DELETE FROM quest_contributions")
+            from core.economy3 import reset
+            await reset(db)
+            await db.execute("DELETE FROM case_boosts")
             await db.execute("DELETE FROM role_multipliers")
             await db.commit()
 
@@ -179,7 +188,7 @@ class ResetSeasonModal(discord.ui.Modal, title="Подтверждение сб�
         for i, (uid, bal) in enumerate(top_players[:3], 1):
             member = guild.get_member(uid)
             name = member.display_name if member else "Неизвестный"
-            top_list += f"{i}. **{name}** — {bal:,} монет\n"
+            top_list += f"{i}. **{name}** - {bal:,} {COIN}\n"
 
         roles_info = (
             ", ".join(f"<@&{rid}>" for rid in sorted(exempt_role_ids))
@@ -318,7 +327,7 @@ class SeasonAdminView(discord.ui.View):
             async with db.execute("SELECT currency_symbol FROM settings WHERE id = 1") as cursor:
                 row = await cursor.fetchone()
                 symbol = row[0] if row else "🪙"
-            async with db.execute("SELECT user_id, balance FROM users ORDER BY balance DESC LIMIT 10") as cursor:
+            async with db.execute("SELECT user_id, COALESCE(balance,0)+COALESCE(bank_balance,0) AS capital FROM users ORDER BY capital DESC, user_id LIMIT 10") as cursor:
                 top_users = await cursor.fetchall()
 
         if not top_users:
