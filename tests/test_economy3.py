@@ -565,3 +565,84 @@ class EconomyTest(unittest.IsolatedAsyncioTestCase):
         for _ in range(15):
             await eco.premium(self.db, 1, self.now, True, 2)
         self.assertEqual(await self.q("SELECT premiums FROM users"), [(18000,)])
+
+    async def buy_spec(self,key):
+        from core import specs
+        await self.db.execute("UPDATE users SET balance=100000")
+        await specs.choose(self.db,self.m,key,self.now.timestamp(),specs.CAT[key][1])
+        await self.db.commit()
+
+    async def test_spec_risk(self):
+        await self.buy_spec("risk")
+        i=self.interaction()
+        with patch("random.randint",return_value=9900),patch("random.uniform",return_value=100):
+            await self.cog.work.callback(self.cog,i)
+        v=i.response.send_message.await_args.kwargs["view"]
+        self.assertEqual(len(v.children),2)
+        with patch("random.random",return_value=.1):
+            await asyncio.gather(*(v.children[0].callback(self.interaction()) for _ in range(2)))
+        self.assertEqual(await self.q("SELECT balance FROM users"),[(70000,)])
+
+    async def test_spec_curse(self):
+        from core import specs as sp
+        await self.buy_spec("curse")
+        for day in range(30):
+            now=self.now.timestamp()+day*86400
+            for _ in range(2):
+                await sp.progress(self.db,1,now,{k:t for k,t,_ in sp.TASKS})
+        await sp.expire(self.db,now+86400)
+        await sp.expire(self.db,now+86400)
+        self.assertEqual(await self.q("SELECT balance FROM users"),[(324999,)])
+        self.assertEqual(await sp.summary(self.db,1,now),("",True))
+        await eco.reset(self.db)
+        self.assertEqual(await self.q("SELECT * FROM careers"),[])
+
+    async def test_spec_offline(self):
+        from core import specs as sp
+        await self.buy_spec("curse")
+        await sp.expire(self.db,self.now.timestamp()+30*86400)
+        self.assertEqual(await self.q("SELECT balance FROM users"),[(-140001,)])
+        with self.assertRaises(ValueError):
+            await sp.choose(self.db,self.m,'curse',self.now.timestamp()+31*86400,1)
+
+    async def test_spec_clock(self):
+        from core import specs as sp
+        await self.buy_spec("clock")
+        for hour,n in [(4,4),(8,4),(12,1)]:
+            now=self.now.replace(hour=hour).timestamp()+86400
+            slots=[await sp.reserve(self.db,1,now,False,'clock') for _ in range(5)]
+            self.assertEqual(sum(bool(x) for x in slots),n)
+        self.assertEqual(await self.q("SELECT used FROM specs"),[(6,)])
+
+    async def test_spec_shop(self):
+        from cogs.shop import StoreView,tagged
+        from ui.spec_menu import panel,banner
+        from core import specs
+        self.assertEqual(tagged("⚡ Энергетик"),"⚡ Предмет: Энергетик")
+        self.assertEqual(tagged("Роль: Тест",8),"Роль: Тест")
+        self.assertEqual(tagged("Егич на час"),"Услуга: Егич на час")
+        view=StoreView([(1,"Энергетик",4000,None,0,None,None,None)],"coin",owner_id=1)
+        self.assertIn("Специализации",str(view.to_components()))
+        for k in specs.CAT:self.assertTrue(banner(k,100,"").startswith(b"\x89PNG"))
+        await self.db.execute("UPDATE users SET balance=50000")
+        await self.db.commit()
+        i=self.interaction()
+        await panel(i,self.path,"luck")
+        for _ in range(2):
+            v=i.edit_original_response.await_args.kwargs["view"]
+            await v.children[1].callback(i)
+        self.assertEqual(await self.q("SELECT balance FROM users"),[(5000,)])
+        self.assertEqual(await specs.active(self.db,1),"luck")
+        self.assertEqual(sum(specs.roll('luck',r,7)[0]=='gold' for r in range(1,10001)),1100)
+        with self.assertRaises(ValueError):
+            await specs.choose(self.db,self.m,"risk",datetime.now().timestamp(),40000)
+
+    async def test_clock_restore(self):
+        await self.buy_spec("clock")
+        today=datetime.now()
+        await self.db.execute("UPDATE specs SET changed=?",((today-timedelta(days=4)).timestamp(),))
+        await self.db.execute("UPDATE users SET daily_date=?,series=1,daily_total=1",((today-timedelta(days=2)).date().isoformat(),))
+        await self.db.commit()
+        await self.cog.daily.callback(self.cog,self.interaction())
+        self.assertEqual(await self.q("SELECT series,daily_total FROM users"),[(3,3)])
+        self.assertEqual(await self.q("SELECT total FROM careers"),[(750,)])
