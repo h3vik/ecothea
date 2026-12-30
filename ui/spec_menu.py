@@ -69,13 +69,13 @@ class Entry(discord.ui.Button):
 
 
 class Menu(discord.ui.View):
-    def __init__(self, uid, path, k, price, locked, confirm):
+    def __init__(self, uid, path, k, price, locked, confirm, owned_keys):
         super().__init__(timeout=150)
         self.uid = uid
         select = discord.ui.Select(
             options=[
                 discord.SelectOption(label=v[0], value=key, default=k == key)
-                for key, v in sp.CAT.items()
+                for key, v in sp.CAT.items() if key in owned_keys
             ]
         )
 
@@ -134,7 +134,13 @@ async def panel(i, path, k=None, confirm=False, msg=""):
         await sp.progress(db, uid, now, {})
         old = await sp.row(db, "SELECT kind,changed FROM specs WHERE uid=?", uid)
         active, changed = old or (None, 0)
-        k = k or active or "luck"
+        owned_keys = {key for key, in await db.execute_fetchall("SELECT kind FROM careers WHERE uid=?", (uid,))}
+        if not owned_keys:
+            await db.commit()
+            await db.close()
+            return await i.edit_original_response(content="Приобретите специализацию в общем списке товаров /shop.", attachments=[], view=None)
+        if k not in owned_keys:
+            k = active if active in owned_keys else next(key for key in sp.CAT if key in owned_keys)
         owned = await sp.row(
             db, "SELECT total FROM careers WHERE uid=? AND kind=?", uid, k
         )
@@ -178,5 +184,5 @@ async def panel(i, path, k=None, confirm=False, msg=""):
     await i.edit_original_response(
         content="\n\n".join(filter(bool, text)),
         attachments=[discord.File(io.BytesIO(raw), filename="spec.png")],
-        view=Menu(uid, path, k, price, bool(reason), confirm),
+        view=Menu(uid, path, k, price, bool(reason), confirm, owned_keys),
     )
