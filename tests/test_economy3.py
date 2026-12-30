@@ -615,22 +615,32 @@ class EconomyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.q("SELECT used FROM specs"),[(6,)])
 
     async def test_spec_shop(self):
-        from cogs.shop import StoreView,tagged
+        from cogs import shop
+        from cogs.shop import StoreView,tagged,SpecBuyButton
         from ui.spec_menu import panel,banner
         from core import specs
         self.assertEqual(tagged("⚡ Энергетик"),"⚡ Предмет: Энергетик")
         self.assertEqual(tagged("Роль: Тест",8),"Роль: Тест")
         self.assertEqual(tagged("Егич на час"),"Услуга: Егич на час")
-        view=StoreView([(1,"Энергетик",4000,None,0,None,None,None)],"coin",owner_id=1)
-        self.assertIn("Специализации",str(view.to_components()))
+        view=StoreView([(1,"Энергетик",4000,None,0,None,None,None)],"coin",user_balance=100000,owner_id=1)
+        self.assertEqual(len([v for v in view.walk_children() if isinstance(v,SpecBuyButton)]),4)
         for k in specs.CAT:self.assertTrue(banner(k,100,"").startswith(b"\x89PNG"))
         await self.db.execute("UPDATE users SET balance=50000")
         await self.db.commit()
         i=self.interaction()
+        i.message=AsyncMock()
         await panel(i,self.path,"luck")
-        for _ in range(2):
-            v=i.edit_original_response.await_args.kwargs["view"]
-            await v.children[1].callback(i)
+        self.assertIsNone(i.edit_original_response.await_args.kwargs["view"])
+        with patch.object(shop,"DB_PATH",self.path):
+            button=next(v for v in view.walk_children() if isinstance(v,SpecBuyButton) and v.key=="luck")
+            await button.callback(i)
+            confirm=i.response.send_message.await_args.kwargs["view"]
+            await confirm.children[0].callback(i)
+            await confirm.children[0].callback(i)
+        await panel(i,self.path,"luck")
+        menu=i.edit_original_response.await_args.kwargs["view"]
+        self.assertEqual([o.value for o in menu.children[0].options],["luck"])
+        self.assertTrue(next(v for v in view.walk_children() if isinstance(v,SpecBuyButton) and v.key=="luck").disabled)
         self.assertEqual(await self.q("SELECT balance FROM users"),[(5000,)])
         self.assertEqual(await specs.active(self.db,1),"luck")
         self.assertEqual(sum(specs.roll('luck',r,7)[0]=='gold' for r in range(1,10001)),1100)
