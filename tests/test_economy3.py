@@ -617,14 +617,14 @@ class EconomyTest(unittest.IsolatedAsyncioTestCase):
     async def test_spec_shop(self):
         from cogs import shop
         from cogs.shop import StoreView,tagged,SpecBuyButton
-        from ui.spec_menu import panel,banner
+        from ui.spec_menu import panel,card
         from core import specs
         self.assertEqual(tagged("⚡ Энергетик"),"⚡ Предмет: Энергетик")
         self.assertEqual(tagged("Роль: Тест",8),"Роль: Тест")
         self.assertEqual(tagged("Егич на час"),"Услуга: Егич на час")
         view=StoreView([(1,"Энергетик",4000,None,0,None,None,None)],"coin",user_balance=100000,owner_id=1)
         self.assertEqual(len([v for v in view.walk_children() if isinstance(v,SpecBuyButton)]),4)
-        for k in specs.CAT:self.assertTrue(banner(k,100,"").startswith(b"\x89PNG"))
+        for k in specs.CAT:self.assertTrue(card(k,"АКТИВНА","За сезон: 0",0,100).startswith(b"GIF"))
         await self.db.execute("UPDATE users SET balance=50000")
         await self.db.commit()
         i=self.interaction()
@@ -634,7 +634,10 @@ class EconomyTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(shop,"DB_PATH",self.path):
             button=next(v for v in view.walk_children() if isinstance(v,SpecBuyButton) and v.key=="luck")
             await button.callback(i)
-            confirm=i.response.send_message.await_args.kwargs["view"]
+            preview=i.edit_original_response.await_args.kwargs
+            self.assertTrue(preview["attachments"][0].fp.read(3)==b"GIF")
+            self.assertEqual(await self.q("SELECT balance FROM users"),[(50000,)])
+            confirm=preview["view"]
             await confirm.children[0].callback(i)
             await confirm.children[0].callback(i)
         await panel(i,self.path,"luck")
