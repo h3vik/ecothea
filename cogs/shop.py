@@ -70,6 +70,10 @@ async def _ensure_shop_owner(interaction: discord.Interaction, owner_id: int | N
     return True
 
 
+_SPEC_ICONS = {"luck": "🍀", "risk": "🎲", "curse": "💀", "clock": "⏳"}
+_SPEC_ICONS.update(getattr(specs, "ICONS", {}))
+
+
 # =====================================================
 # МОДАЛКИ ДЛЯ СОЗДАНИЯ И РЕДАКТИРОВАНИЯ ПРЕДМЕТОВ
 # =====================================================
@@ -624,7 +628,7 @@ class SpecBuyButton(discord.ui.Button):
         if self.key != "curse":
             warning += "\nСменить специализацию можно через 72 часа."
         await interaction.response.send_message(
-            f"Купить и активировать **{specs.ICONS[self.key]} Специализация: {name}** за **{price:,}** {self.shop.symbol}?\n"
+            f"Купить и активировать **{_SPEC_ICONS.get(self.key, '✨')} Специализация: {name}** за **{price:,}** {self.shop.symbol}?\n"
             f"{desc}\n{warning} Покупка действует до вайпа.",
             view=SpecPurchaseConfirm(interaction.user.id, self.key, self.shop, interaction.message),
             ephemeral=True,
@@ -656,7 +660,7 @@ class SpecPurchaseConfirm(discord.ui.View):
             owned = {key for key, in await db.execute_fetchall("SELECT kind FROM careers WHERE uid=?", (self.uid,))}
         self.stop()
         await interaction.edit_original_response(
-            content=f"✅ **{specs.ICONS[self.key]} Специализация: {specs.CAT[self.key][0]}** приобретена и активирована. Управление в `/items`.",
+            content=f"✅ **{_SPEC_ICONS.get(self.key, '✨')} Специализация: {specs.CAT[self.key][0]}** приобретена и активирована. Управление в `/items`.",
             view=None,
         )
         self.shop.user_balance, self.shop.bank_balance = balance, bank
@@ -678,7 +682,7 @@ class StoreView(discord.ui.LayoutView):
         super().__init__(timeout=180)
         self.owned_specs = set(owned_specs)
         self.items = [item for item in items if not isinstance(item[0], str)]
-        self.items.extend((f"spec:{key}", f"{specs.ICONS[key]} Специализация: {data[0]}", data[1], None, 0, data[3], None, None)
+        self.items.extend((f"spec:{key}", f"{_SPEC_ICONS.get(key, '✨')} Специализация: {data[0]}", data[1], None, 0, data[3], None, None)
                           for key, data in specs.CAT.items())
         self.items.sort(key=lambda item: item[2])
         self.symbol = symbol
