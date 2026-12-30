@@ -9,7 +9,7 @@ from core.season import COIN, bonus, ORDER, VIP
 import random
 from datetime import datetime, timedelta
 
-from core import quest_guild
+from core import quest_guild, specs
 from core.quest_catalog import CONTRACTS, LIMITS, LUCK, PRICES, periods
 from core.quest_plan import choose, metric, options
 
@@ -247,6 +247,9 @@ async def sync(db, uid, member=None, now=None, *, increments=None, unique=None, 
         await db.executemany(
             "UPDATE user_quests SET progress=?,is_completed=? WHERE id=? AND is_completed=0", changes
         )
+    if inc or finished:
+        completed_ids={c[2] for c in changes if c[1]}
+        await specs.progress(db,uid,now.timestamp(),{**inc,"quests":sum(q["period"]=="daily" and q["id"] in completed_ids for q in rows)})
     complete_sets(state, rows, now)
     if (inc.get("work") or finished or review) and any(
         "Нищий" in getattr(role, "name", "") for role in getattr(member, "roles", ())
@@ -265,7 +268,7 @@ async def sync(db, uid, member=None, now=None, *, increments=None, unique=None, 
         for k in sorted(LUCK):
             if daily["counts"].get(k, 0) >= (2 if k == "coin_sides" else 1):
                 daily["luck"] = k
-                daily["luck_paid"] = bonus("luck", 350, now)
+                daily["luck_paid"] = bonus("luck", 700 if await specs.active(db,uid,member)=="luck" else 350, now)
                 await db.execute(
                     "UPDATE users SET eco_source='quest',balance=balance+? WHERE user_id=?",
                     (daily["luck_paid"], uid),
@@ -355,7 +358,8 @@ async def replace(db, member, qid, quote, now):
     r = next((r for r in rows if r["id"] == qid and r["period"] == "daily"), None)
     if not r or r["is_completed"]:
         raise QuestError("Заменить можно только незавершённое задание текущего дня.")
-    if used >= len(PRICES) or quote != PRICES[used]:
+    prices=(0,*PRICES) if await specs.active(db,uid,member)=="luck" else PRICES
+    if used >= len(prices) or quote != prices[used]:
         raise QuestError("Цена или лимит изменились. Обновите меню.")
     tier = 4 if r["is_golden"] else r["tier"]
     pool = await options(db, uid, member, now)

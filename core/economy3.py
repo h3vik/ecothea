@@ -40,6 +40,7 @@ LABELS = dict(
     chat="Чат",
     voice="Голос",
     work="Работа",
+    curse="Проклятие",
     beggar="Нищий",
     premium="Премии Нищего",
     daily="Дейлики",
@@ -66,9 +67,9 @@ LABELS = dict(
 async def backup(db, path):
     if not await db.execute_fetchall("SELECT 1 FROM sqlite_master WHERE name='users'"):
         return
-    if await db.execute_fetchall("SELECT 1 FROM sqlite_master WHERE name='beggar_break_even'"):
+    if await db.execute_fetchall("SELECT 1 FROM sqlite_master WHERE name='specs'"):
         return
-    dest = Path(path).with_name(f"economy.pre-v3.3-{datetime.now():%Y%m%d-%H%M%S-%f}.db")
+    dest = Path(path).with_name(f"economy.pre-v3.4-{datetime.now():%Y%m%d-%H%M%S-%f}.db")
     os.close(os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     async with aiosqlite.connect(dest) as target:
         await db.backup(target)
@@ -253,6 +254,8 @@ async def parasite(db, owner, target, raw, voice, now):
 
 
 async def reset(db):
+    for table in ("specs","careers","curses"):
+        await db.execute("DELETE FROM "+table)
     await db.execute("DELETE FROM work_choices")
     await db.execute("DELETE FROM earned_buff")
     await db.execute("UPDATE users SET swap_tokens=0")

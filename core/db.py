@@ -362,5 +362,7 @@ async def init_db():
         await db.commit()
         from core.exchange import migrate as exchange_update
         await exchange_update(db)
+        from core import specs
+        await specs.init(db)
         await db.commit()
     log.info("База данных готова к работе.")
