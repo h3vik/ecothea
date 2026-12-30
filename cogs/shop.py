@@ -618,20 +618,30 @@ class SpecBuyButton(discord.ui.Button):
     async def callback(self, interaction):
         if not await _ensure_shop_owner(interaction, self.shop.owner_id):
             return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        from ui.spec_menu import preview_file
         name, price, _, desc = specs.CAT[self.key]
-        warning = {
-            "curse": "**Итоговый бонус за выполненные задания**\n20-24 → 10 000 монет\n25-27 → 25 000 монет\n28-29 → 40 000 монет\n30 из 30 → 75 000 монет\n\nБонус выдаётся один раз. Начать можно раз за сезон, если до вайпа осталось хотя бы 30 полных дней.",
-            "luck": "**Шансы в `/work`**\nРедкая смена 14%, бриллиантовая 1%, интерактивная 15%, провал 3%. Шанс золотой смены выше на 4 процентных пункта. Например, вместо 7% будет 11%.",
-            "risk": "**Пример для смены на 1 000 монет до дополнительного риска**\n30% → 0 монет\n20% → 500 монет\n25% → 1 000 монет\n15% → 3 000 монет\n8% → 5 000 монет\n2% → 10 000 монет",
-            "clock": "**Как работает запас**\nПервый час открывает обычную смену. Каждый следующий полный час добавляет одну запасную, пока их не станет три. Если запас полон, дальше смены не копятся.",
-        }[self.key]
-        if self.key != "curse":
-            warning += "\n\nПокупка действует до вайпа. Сменить специализацию можно через 72 часа в `/items`."
-        await interaction.response.send_message(
-            f"**{_SPEC_ICONS.get(self.key, '✨')} Специализация: {name}**\n{desc}\n\n{warning}\n\n"
-            f"Купить и сразу активировать за **{price:,}** {self.shop.symbol}?",
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+            row = await specs.row(db, "SELECT balance FROM users WHERE user_id=?", interaction.user.id)
+        balance = row[0] if row else 0
+        if self.key == "curse":
+            terms = ("**Отказаться нельзя все 30 дней.** Штрафы действуют даже в дни отсутствия "
+                     "и могут увести баланс в минус. Участвовать можно раз за сезон, "
+                     "если до вайпа осталось хотя бы 30 полных дней.")
+        else:
+            terms = "Покупка действует до вайпа. Сменить специализацию можно через 72 часа в `/items`."
+        files = []
+        try:
+            files.append(await preview_file(self.key, balance))
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Ошибка предпросмотра %s", self.key)
+            from ui.spec_menu import SHOP_DETAILS
+            terms = "\n\n".join((desc, *SHOP_DETAILS[self.key], terms))
+        await interaction.edit_original_response(
+            content=f"{terms}\n\nКупить и активировать **{name}** за **{price:,}** {self.shop.symbol}?",
+            attachments=files,
             view=SpecPurchaseConfirm(interaction.user.id, self.key, self.shop, interaction.message),
-            ephemeral=True,
         )
 
 
@@ -654,14 +664,14 @@ class SpecPurchaseConfirm(discord.ui.View):
                 await db.commit()
             except ValueError as exc:
                 await db.rollback()
-                await interaction.edit_original_response(content=str(exc), view=None)
+                await interaction.edit_original_response(content=str(exc), attachments=[], view=None)
                 return
             balance, bank = await specs.row(db, "SELECT balance,bank_balance FROM users WHERE user_id=?", self.uid)
             owned = {key for key, in await db.execute_fetchall("SELECT kind FROM careers WHERE uid=?", (self.uid,))}
         self.stop()
         await interaction.edit_original_response(
             content=f"✅ **{_SPEC_ICONS.get(self.key, '✨')} Специализация: {specs.CAT[self.key][0]}** приобретена и активирована. Управление в `/items`.",
-            view=None,
+            attachments=[], view=None,
         )
         self.shop.user_balance, self.shop.bank_balance = balance, bank
         self.shop.owned_specs = owned
@@ -674,7 +684,7 @@ class SpecPurchaseConfirm(discord.ui.View):
     @discord.ui.button(label="Отмена", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction, button):
         self.stop()
-        await interaction.response.edit_message(content="Покупка отменена.", view=None)
+        await interaction.response.edit_message(content="Покупка отменена.", attachments=[], view=None)
 
 
 class StoreView(discord.ui.LayoutView):
