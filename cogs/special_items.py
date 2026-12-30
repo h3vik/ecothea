@@ -307,6 +307,8 @@ class SpecialItemsView(discord.ui.View):
         close_btn = discord.ui.Button(label="Закрыть", style=discord.ButtonStyle.danger, row=nav_row)
         close_btn.callback = self._on_close
         self.add_item(close_btn)
+        from ui.spec_menu import Entry
+        self.add_item(Entry(self.author_id,DB_PATH,row=2))
 
     async def _apply_edit(self, interaction: discord.Interaction, **kwargs) -> None:
         if "attachments" not in kwargs:
@@ -989,12 +991,11 @@ class SpecialItems(commands.Cog):
 
     @app_commands.command(name="items", description="Открыть меню ваших особых предметов и улучшений")
     async def items_cmd(self, interaction: discord.Interaction):
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
         items = await self._load_user_items(interaction.user.id)
         if not items:
-            await interaction.edit_original_response(
-                content="У вас пока нет особых предметов. Загляните в `/shop` или активируйте приз из `/inventory` через `/use`."
-            )
+            from ui.spec_menu import panel
+            await panel(interaction,DB_PATH)
             return
 
         view = SpecialItemsView(interaction.user.id, items, index=0, cog=self)

@@ -279,6 +279,7 @@ class QuestView(discord.ui.LayoutView):
         return parts
 
     def swaps(self, state, rows):
+        prices=(0,*PRICES) if state.get("lucky_spec") else PRICES
         used = state["daily"].get("swaps", 0)
         choices = [
             discord.SelectOption(
@@ -291,14 +292,14 @@ class QuestView(discord.ui.LayoutView):
         ]
         parts = [
             Text(
-                f"## 🔄 Замена ежедневного квеста\nИспользовано {used}/3. Редкость сохраняется.\nПервая замена бесплатная, следующие стоят 2 500 и 5 000 {self.symbol}."
+                f"## 🔄 Замена ежедневного квеста\nИспользовано {used}/{len(prices)}. Редкость сохраняется.\n{'Две замены бесплатны' if len(prices)==4 else 'Первая замена бесплатная'}, следующие стоят 2 500 и 5 000 {self.symbol}."
             )
         ]
         coupons = state.get("swap_tokens", 0)
         if coupons:
             parts.append(Text(f"🎟️ Купонов на платные замены - **{coupons}**"))
-        if choices and used < len(PRICES):
-            price = PRICES[used]
+        if choices and used < len(prices):
+            price = prices[used]
             parts.append(
                 Row(
                     Menu(
@@ -314,7 +315,7 @@ class QuestView(discord.ui.LayoutView):
                 )
             )
         else:
-            parts.append(Text("Лимит исчерпан." if used >= len(PRICES) else "Нет незавершённых заданий."))
+            parts.append(Text("Лимит исчерпан." if used >= len(prices) else "Нет незавершённых заданий."))
         return parts
 
     def contracts(self, state):
@@ -441,7 +442,7 @@ class QuestView(discord.ui.LayoutView):
 
     def rules(self, state):
         luck = state["daily"].get("luck")
-        prize = state["daily"].get("luck_paid", bonus("luck", 350, self.now))
+        prize = state["daily"].get("luck_paid", bonus("luck", 700 if state.get("lucky_spec") else 350, self.now))
         status = (
             f"✅ Сегодня вы уже получили **{prize} {self.symbol}**. Следующий бонус доступен завтра."
             if luck
@@ -568,6 +569,8 @@ async def load_view(member, page="daily", origin=None):
             )
         )[0]
         goals = await team.dashboard(db, member.guild, member.id, now) if page == "team" else []
+        from core import specs
+        state["lucky_spec"]=await specs.active(db,member.id,member)=="luck"
         if page == "swap":
             state["swap_tokens"] = (
                 await db.execute_fetchall("SELECT swap_tokens FROM users WHERE user_id=?", (member.id,))

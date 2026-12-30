@@ -1,3 +1,5 @@
+from core import specs
+import time
 import discord
 from discord.ext import commands
 from discord import app_commands
@@ -19,6 +21,10 @@ class Profile(commands.Cog):
         is_admin = viewer.guild_permissions.administrator
 
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            await specs.progress(db,target_user.id,time.time(),{})
+            info,badge=await specs.summary(db,target_user.id,time.time())
+            await db.commit()
             async with db.execute("""
                 SELECT u.balance, u.bank_balance, u.donated, u.cases_opened, u.is_invisible, u.has_paid_debt, u.parasite_earned, u.has_parasite_role_ever,
                        COALESCE((SELECT total FROM quest_history WHERE user_id=u.user_id),0)
@@ -70,54 +76,37 @@ class Profile(commands.Cog):
         if has_parasite_ever == 1:
             achievements.append("🕵️ Паразит")
 
+        if badge:achievements.append("🌙 Снявший проклятие")
         ach_text = " | ".join(achievements) if achievements else "*Пока нет достижений*"
 
-        embed = discord.Embed(
-            color=discord.Color.from_rgb(43, 45, 49)
-        )
-
-        embed.description = f"\n\n### 👤 {target_user.display_name}\nID: {target_user.id}\n"
-
-        if is_invisible == 1:
-            embed.description += "\n👻 **Статус:** Невидимый\n"
-
-        hide_money = (is_invisible == 1) and (viewer.id != target_user.id) and not is_admin
-
-        if hide_money:
-            display_balance = "???"
-            display_bank = "???"
-            display_top = "???"
-        else:
-            display_balance = f"{balance:,}"
-            display_bank = f"{bank_balance:,}"
-            display_top = f"#{top_place}"
-
-        embed.description += (
-            f"\n💰 **Финансы**\n"
-            f"┣ 💵 Карман: **{display_balance}** {symbol}\n"
-            f"┣ 🏦 Банк: **{display_bank}** {symbol}\n"
-            f"┣ 🏆 Место в топе: **{display_top}**\n"
-            f"┗ ❤️ Пожертвовано: **{donated:,}** {symbol}\n"
-        )
-
-        embed.description += (
-            f"\n📊 **Статистика**\n"
-            f"┣ 📦 Открыто кейсов: **{cases_opened}**\n"
-            f"┗ 📜 Выполнено квестов: **{quests_completed}**\n"
-        )
-
+        hidden = bool(is_invisible and viewer.id!=target_user.id and not is_admin)
+        embed=discord.Embed(color=0x40BDA4)
+        embed.set_author(name=f"{target_user.display_name}  •  Профиль",icon_url=target_user.display_avatar.url)
+        def fmt(n):return f"{n:,}".replace(","," ")
+        amount=balance+bank_balance
+        embed.description="👻 Финансы скрыты" if hidden else (
+            f"## {fmt(amount)} {symbol}  ·  #{top_place}\n"
+            f"Кошелёк **{fmt(balance)}**   •   Банк **{fmt(bank_balance)}**\n"
+            f"Вклад в фонд **{fmt(donated)}** {symbol}\n")
+        if is_beggar_now and not hidden:
+            embed.description+="\n🥺 **Нищий** · "+("125 за смену" if aid_done or amount>=0 else f"До выхода в ноль {fmt(-amount)}")
+        elif info and not hidden:
+            embed.description+="\n✨ "+info
+        embed.description+=f"\n\n📦 Кейсов **{cases_opened}**   •   📜 Квестов **{quests_completed}**   •   📅 Дейликов **{total}**"
+        if target_user.id==viewer.id:embed.set_footer(text="Специализации и улучшения • /items")
         has_parasite_role = any(r.id == PARASITE_ROLE_ID for r in target_user.roles)
-        if has_parasite_ever == 1 or has_parasite_role or parasite_earned > 0:
+        if not hidden and (has_parasite_ever == 1 or has_parasite_role or parasite_earned > 0):
             embed.description += f"\n🕵️ **Паразитизм**\n┗ Общий доход: **{parasite_earned:,}** {symbol}\n"
 
-        embed.description += f"\n🏆 **Достижения**\n> {ach_text}"
+        if not hidden:embed.description += f"\n🏆 **Достижения**\n> {ach_text}"
 
         if is_beggar_now and not aid_done and balance + bank_balance < 0 and (target_user.id==interaction.user.id or not is_invisible):
             embed.description += f"\n🥺 Премии за сезон **{premiums:,} / 900 000**"
-        if has_paid_debt: embed.colour=0xE2B650
+        if badge:embed.colour=0xC798FF
+        elif has_paid_debt: embed.colour=0xE2B650
         embed.set_thumbnail(url=target_user.display_avatar.url)
 
-        is_ephemeral = (is_invisible == 1) and (viewer.id == target_user.id)
+        is_ephemeral = bool(is_invisible and (viewer.id == target_user.id or is_admin))
 
         await interaction.response.send_message(embed=embed, ephemeral=is_ephemeral)
 

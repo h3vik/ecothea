@@ -53,7 +53,7 @@ async def activate(db, member, guild, name):
             raise QuestError("Сначала завершите интерактивную смену. Заряд сохранён.")
         if time.time() - (last or 0) >= cooldown:
             raise QuestError("Смена уже доступна. Заряд сохранён.")
-        await db.execute("UPDATE users SET last_work=0 WHERE user_id=?", (uid,))
+        await db.execute("UPDATE users SET last_work=CASE WHEN EXISTS(SELECT 1 FROM specs WHERE uid=user_id AND kind='clock') THEN ? ELSE 0 END WHERE user_id=?", (time.time()-3600,uid))
         text = f"Смена доступна прямо сейчас в `/work`. Осталось зарядов **{charges - 1}/5**."
     elif code == "coupon":
         await db.execute("UPDATE users SET swap_tokens=swap_tokens+1 WHERE user_id=?", (uid,))
@@ -67,6 +67,10 @@ async def activate(db, member, guild, name):
         role = guild.get_role(int(rid)) if guild else None
         if not role:
             raise QuestError("Роль не найдена на сервере. Предмет сохранён.")
+        if "Нищий" in getattr(role, "name", ""):
+            from core import specs
+            if await specs.active(db,member.id)=="curse":
+                raise QuestError("Сначала завершите испытание Проклятого.")
         if role in member.roles:
             raise QuestError("Эта роль у вас уже есть. Предмет сохранён.")
         try:

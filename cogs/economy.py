@@ -1,9 +1,10 @@
+from core import specs
 from core.quest_service import advance
 from core.season import VIP, COIN, event, bonus, EVENTS
 from core import economy3 as eco
 from core.quest_guild import BOOST
 import discord
-from discord.ext import commands
+from discord.ext import commands,tasks
 from discord import app_commands
 import aiosqlite
 import time
@@ -246,8 +247,14 @@ async def settle_shift(db, uid, stamp, member, risk):
         await db.rollback()
         return
     base, boost, expires = row
-    factor = (2.5 if random.random() < 0.25 else 0.5) if risk and time.time() < expires else 1
+    gamble=boost<0
+    boost=abs(boost)
+    factor=1
+    if risk and time.time()<expires:
+        factor=(2 if random.random()<0.45 else 0) if gamble else (2.5 if random.random()<0.25 else 0.5)
     reward = int(base * factor)
+    k=await specs.active(db,uid,member)
+    if k:await specs.stat(db,uid,k,amount=reward)
     await db.execute("DELETE FROM work_choices WHERE uid=? AND stamp=?", (uid, stamp))
     balance, notify = await pay_shift(db, uid, member, reward, boost)
     await db.commit()
@@ -257,20 +264,21 @@ async def settle_shift(db, uid, stamp, member, risk):
 def shift_card(title, color, desc, stamp, notify=False, admin=False, cooldown=3600):
     if notify:
         desc += "\n🎉 Заберите награду в `/quests`."
-    desc += "\n\nНовая смена доступна." if admin else f"\n\n🕒 Следующая смена <t:{int(stamp + cooldown)}:R>."
+    desc += "\n\nНовая смена доступна." if admin or stamp+cooldown<=time.time() else f"\n\n🕒 Следующая смена <t:{int(stamp + cooldown)}:R>."
     return discord.Embed(title=title, description=desc, color=color)
 
 
 class ShiftView(discord.ui.View):
-    def __init__(self, origin, stamp, story, admin):
+    def __init__(self, origin, stamp, story, admin, gamble=False, next_stamp=None):
+        self.next_stamp=next_stamp if next_stamp is not None else stamp
         super().__init__(timeout=45)
         self.origin, self.stamp, self.admin = origin, stamp, admin
-        for i, label in enumerate((*story[1:], "Игнорировать")):
+        for i, label in enumerate(("Рискнуть", "Забрать") if gamble else (*story[1:], "Игнорировать")):
             button = discord.ui.Button(
-                label=label, style=discord.ButtonStyle.primary if i < 2 else discord.ButtonStyle.secondary
+                label=label, style=discord.ButtonStyle.primary if i < (1 if gamble else 2) else discord.ButtonStyle.secondary
             )
 
-            async def choose(interaction, risk=i < 2):
+            async def choose(interaction, risk=i < (1 if gamble else 2)):
                 await interaction.response.defer()
                 await self.finish(risk)
 
@@ -291,14 +299,14 @@ class ShiftView(discord.ui.View):
         if result is None:
             return
         factor, reward, balance, notify = result
-        title = {1: "💼 Смена без риска", 2.5: "✨ Риск оправдался", 0.5: "🛠️ Заказ пришлось переделать"}[
+        title = {0:"Ставка не сыграла",2:"Вы удвоили награду!",1: "💼 Смена без риска", 2.5: "✨ Риск оправдался", 0.5: "🛠️ Заказ пришлось переделать"}[
             factor
         ]
         embed = shift_card(
             title,
             0x42BCA5 if factor >= 1 else 0xD88258,
             f"За смену **{reward:,}** {COIN} · ×{factor:g}\nБаланс **{balance:,}** {COIN}",
-            self.stamp,
+            self.next_stamp,
             notify,
             self.admin,
         )
@@ -325,6 +333,17 @@ class Economy(commands.Cog):
         self.chat_refresh = 0.0
         self.chat_config_lock = asyncio.Lock()
 
+    @tasks.loop(seconds=60)
+    async def deadlines(self):
+        try:
+            async with aiosqlite.connect(DB_PATH,timeout=DB_TIMEOUT) as db:
+                if await eco.row(db,"SELECT 1 FROM curses WHERE due<=? LIMIT 1",time.time()):
+                    await db.execute("BEGIN IMMEDIATE")
+                    await specs.expire(db,time.time())
+                    await db.commit()
+        except aiosqlite.Error:
+            import logging
+            logging.exception("Ошибка обновления испытаний")
     async def cog_load(self):
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await parasite_manager.ensure_schema(db)
@@ -334,6 +353,7 @@ class Economy(commands.Cog):
             for uid, stamp, gid in await db.execute_fetchall("SELECT uid,stamp,guild FROM work_choices"):
                 member = SimpleNamespace(guild=SimpleNamespace(id=gid), roles=[]) if gid else None
                 await settle_shift(db, uid, stamp, member, False)
+        if self.bot is not None:self.deadlines.start()
 
     async def _ensure_donate_boost_column(self, db: aiosqlite.Connection):
         async with db.execute("PRAGMA table_info(users)") as cursor:
@@ -630,7 +650,7 @@ class Economy(commands.Cog):
                 self.chat_cooldowns[user_id] = now
                 if settings["chat_case_id"] and settings["chat_case_chance"] > 0:
                     if random.random() * 100 < min(
-                        100, settings["chat_case_chance"] * (2 if event() == "active" else 1)
+                        100, (settings["chat_case_chance"]+(0.5 if await specs.active(db,user_id,message.author)=="luck" else 0)) * (2 if event() == "active" else 1)
                     ):
                         await db.execute(
                             """INSERT OR IGNORE INTO shop_items(name,price)
@@ -704,6 +724,7 @@ class Economy(commands.Cog):
                     self._track_voice(channel)
 
     def cog_unload(self):
+        self.deadlines.cancel()
         for task in self.voice_tasks.values():
             task.cancel()
 
@@ -836,8 +857,16 @@ class Economy(commands.Cog):
                 interaction.user.id,
                 date.date().isoformat(),
             )
+            restored=0
+            if first_today and await specs.active(db,interaction.user.id,interaction.user)=="clock":
+                week=date.strftime("%G-%V")
+                yesterday_gap=(date-timedelta(days=2)).date().isoformat()
+                if (await db.execute("UPDATE specs SET week=? WHERE uid=? AND week IS NOT ? AND changed<=? AND EXISTS(SELECT 1 FROM users WHERE user_id=uid AND daily_date=?)",(week,interaction.user.id,week,start,yesterday_gap))).rowcount:
+                    restored=settings["daily"]
+                    await eco.streak(db,interaction.user.id,date-timedelta(days=1))
+                    await specs.stat(db,interaction.user.id,"clock",amount=restored)
             n, total, skips, series_bonus = await eco.streak(db, interaction.user.id, date)
-            reward = (settings["daily"] + series_bonus) * multiplier // 100 + (
+            reward = restored + (settings["daily"] + series_bonus) * multiplier // 100 + (
                 300 if first_today and event(date) == "daily" else 0
             )
             result = await db.execute(
@@ -874,6 +903,7 @@ class Economy(commands.Cog):
             name=f"🔥 Серия {n} · день {(n - 1) % 7 + 1}/7",
             value=f"Бонус серии +{series_bonus} {COIN} • Защита от пропуска ×{skips}\nНовый день начинается в полночь по времени бота.",
         )
+        if restored:embed.add_field(name="Путешественник во времени",value=f"В сумму включена пропущенная награда за вчера **{restored:,}** {COIN}. Серия восстановлена.")
         embed.set_footer(text="Каждые 14 наград дают защиту серии на один пропущенный день.")
         if multiplier > 100:
             embed.add_field(name="Бонусы", value=f"Множитель **x{multiplier / 100}**", inline=False)
@@ -922,7 +952,7 @@ class Economy(commands.Cog):
             base_reward = settings["work"]
             job, emoji = random.choice(WORK_JOBS)
 
-        if not is_admin and (now - last_work < cooldown):
+        if beggar_role and not is_admin and (now - last_work < cooldown):
             await interaction.response.send_message(
                 f"🕒 Следующая смена <t:{int(last_work + cooldown)}:R>.", ephemeral=True
             )
@@ -1028,26 +1058,33 @@ class Economy(commands.Cog):
         multiplier = await self.get_multiplier(
             interaction.user, boost_until, settings["boost_mult"], personal_boost_mult
         )
-        kind = shift_kind(random.randint(1, 10000), settings["lucky"] + (3 if event() == "gold" else 0))
-        golden = settings["mult"]
-        factor = {"fail": 0, "gold": golden, "diamond": golden * 2, "rare": max(1, golden - 1)}.get(kind, 1)
-        base = int(base_reward * random.uniform(settings["min_p"], settings["max_p"]) / 100)
-        reward = bonus("work", base * factor * multiplier // 100)
-        uid = interaction.user.id
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            change = await db.execute(
-                """UPDATE users SET last_work=? WHERE user_id=? AND (? OR coalesce(last_work,0)<=?)
-                AND NOT EXISTS(SELECT 1 FROM work_choices WHERE uid=?)""",
-                (now, uid, is_admin, now - cooldown, uid),
-            )
-            if not change.rowcount:
+        uid=interaction.user.id
+        async with aiosqlite.connect(DB_PATH,timeout=DB_TIMEOUT) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            k=await specs.active(db,uid,interaction.user)
+            slot=await specs.reserve(db,uid,now,is_admin,k)
+            if slot is None:
+                last,=await eco.row(db,"SELECT last_work FROM users WHERE user_id=?",uid)
                 await db.rollback()
-                await interaction.response.send_message("Смена уже начата.", ephemeral=True)
-                return
+                return await interaction.response.send_message(f"Смена уже начата. Следующая смена <t:{int(last+3600)}:R>.",ephemeral=True)
+            stamp,spare=slot
+            if spare:stamp=now-3600
+            roll=random.randint(1,10000)
+            gold=settings["lucky"]+(3 if event()=="gold" else 0)
+            kind,special=specs.roll(k,roll,gold) if k in ("luck","risk") else (shift_kind(roll,gold),None)
+            golden=settings["mult"]
+            factor=special if special is not None else {"fail":0,"gold":golden,"diamond":golden*2,"rare":max(1,golden-1)}.get(kind,1)
+            base=int(base_reward*random.uniform(settings["min_p"],settings["max_p"])/100)
+            rate={"clock":90,"luck":95}.get(k,100)
+            reward=bonus("work",int(base*factor*multiplier*rate//10000))
+            gamble=k=="risk" and reward>0
+            if gamble:kind="story"
+            if k and kind!="story":
+                await specs.stat(db,uid,k,int(k=="luck" and kind in ("gold","diamond","rare")),reward)
             if kind == "story":
                 await db.execute(
                     "INSERT INTO work_choices VALUES(?,?,?,?,?,?)",
-                    (uid, now, reward, multiplier, now + 45, getattr(interaction.guild, "id", None)),
+                    (uid, now, reward, -multiplier if gamble else multiplier, now + 45, getattr(interaction.guild, "id", None)),
                 )
             else:
                 balance, notify = await pay_shift(
@@ -1056,15 +1093,17 @@ class Economy(commands.Cog):
             await db.commit()
         if kind == "story":
             story = random.choice(STORIES)
-            view = ShiftView(interaction, now, story, is_admin)
+            view = ShiftView(interaction, now, story, is_admin, gamble, stamp)
             embed = shift_card(
                 "💼 Решение за вами",
                 0x897CE5,
                 f"{story[0]}\n\nЛюбое действие - **25%** получить **{int(reward * 2.5):,}** {COIN}, иначе **{reward // 2:,}** {COIN}.\n"
                 f"Игнорировать или подождать 45 с - **{reward:,}** {COIN}.",
-                now,
+                stamp,
                 admin=is_admin,
             )
+            if gamble:
+                embed=shift_card("Авантюрист • Всё или ничего",0xFFB656,f"Забрать **{reward:,}** {COIN} или рискнуть? Шанс получить **{reward*2:,}** - 45%. Иначе получите 0. Через 45 секунд заберёте исходную сумму.",stamp,admin=is_admin)
             try:
                 await interaction.response.send_message(embed=embed, view=view, ephemeral=bool(is_inv))
             except discord.HTTPException:
@@ -1088,7 +1127,7 @@ class Economy(commands.Cog):
             desc += f"\nМножитель дохода ×{multiplier / 100:g}"
         desc += f"\nБаланс **{balance:,}** {COIN}"
         await interaction.response.send_message(
-            embed=shift_card(title, color, desc, now, notify, is_admin), ephemeral=bool(is_inv)
+            embed=shift_card(title, color, desc+(f"\nЗапас смен {spare}" if k=="clock" else ""), stamp, notify, is_admin), ephemeral=bool(is_inv)
         )
 
     @app_commands.command(name="event", description="Какой бонус действует сегодня?")

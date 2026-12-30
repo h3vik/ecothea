@@ -211,7 +211,7 @@ async def _roll_single_case(
         return f"✨ Множитель **x{amount / 100}** (1ч)", False, item_type
 
     if item_type == "reset_kd":
-        await db.execute("UPDATE users SET last_work = 0, last_daily = 0 WHERE user_id = ?", (member.id,))
+        await db.execute("UPDATE users SET last_work = CASE WHEN EXISTS(SELECT 1 FROM specs WHERE uid=user_id AND kind='clock') THEN strftime('%s','now')-3600 ELSE 0 END, last_daily = 0 WHERE user_id = ?", (member.id,))
         hits.append(art.RESET)
         return "⏳ Сброс кулдаунов (`/work`, `/daily`)", False, item_type
 

@@ -1,3 +1,6 @@
+from ui.spec_menu import Entry
+from core import specs
+import re
 import discord
 from core.quest_service import advance
 from discord.ext import commands
@@ -416,6 +419,9 @@ class ItemBuyButton(discord.ui.Button):
                     await db.rollback()
                     await interaction.response.send_message("Товар изменился или закончился. Обновите магазин.", ephemeral=True)
                     return
+                if "Нищий" in name and await specs.active(db,interaction.user.id)=="curse":
+                    await db.rollback()
+                    return await interaction.response.send_message("Сначала завершите испытание Проклятого.",ephemeral=True)
                 stock = current[0][4]
                 async with db.execute(
                     "SELECT COALESCE(balance, 0), COALESCE(bank_balance, 0), COALESCE(parasite_earned, 0) FROM users WHERE user_id = ?",
@@ -531,7 +537,7 @@ class ItemBuyButton(discord.ui.Button):
 
         embed = discord.Embed(
             title="✅ Успешная покупка!",
-            description=f"Вы приобрели **{name}** за **{price:,}** {self.symbol}.",
+            description=f"Вы приобрели **{tagged(name,role_id)}** за **{price:,}** {self.symbol}.",
             color=discord.Color.green()
         )
 
@@ -587,6 +593,14 @@ class ItemBuyButton(discord.ui.Button):
 # =====================================================
 # ИНТЕРФЕЙС МАГАЗИНА
 # =====================================================
+def tagged(name,role_id=None):
+    if re.search(r'(?<!\w)(предмет|услуга|роль)\s*:',name,re.I):
+        return name
+    prefix=re.match(r"^(?:(?:<a?:\w+:\d+>|:\w+:|[^\w\s])\s*)*",name).group()
+    kind="Роль" if role_id else "Услуга" if re.search(r"егич на час|смена ника|переименован|смена имени|изменение цвета",name,re.I) else "Предмет"
+    return f"{prefix}{kind}: {name[len(prefix):]}"
+
+
 class StoreView(discord.ui.LayoutView):
     def __init__(self, items, symbol, user_balance=0, bank_balance=0, is_beggar=False, owner_id=None, page=0, per_page=5):
         super().__init__(timeout=180)
@@ -621,7 +635,7 @@ class StoreView(discord.ui.LayoutView):
         for index, item in enumerate(page_items):
             item_id, name, price, role_id, add_balance, message, stock, expires_at = item
 
-            lines = [f"**{name}**", f"Цена: **{price:,}** {self.symbol}"]
+            lines = [f"**{tagged(name,role_id)}**", f"Цена: **{price:,}** {self.symbol}"]
 
             if stock is not None:
                 lines.append(f"📦 Осталось: **{stock}** шт.")
@@ -632,6 +646,8 @@ class StoreView(discord.ui.LayoutView):
                 else:
                     lines.append("⏳ **Время вышло**")
 
+            if "Нищий" in name:
+                message="Долг 1 000 000. Смена раз в минуту. Премии до выхода в ноль. Специализации приостанавливаются."
             if message:
                 lines.append(message)
 
@@ -667,6 +683,7 @@ class StoreView(discord.ui.LayoutView):
 
         container = discord.ui.Container(*components, accent_colour=SHOP_COLOR)
         self.add_item(container)
+        self.add_item(discord.ui.ActionRow(Entry(self.owner_id,DB_PATH)))
 
         if self.max_pages > 1:
             nav_row = discord.ui.ActionRow()
@@ -730,7 +747,7 @@ class AdminView(discord.ui.View):
     @discord.ui.button(label="Список ID", style=discord.ButtonStyle.secondary, emoji="🔍", row=3)
     async def list_ids(self, interaction: discord.Interaction, button: discord.ui.Button):
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            async with db.execute("SELECT id, name, price, is_key, is_protected FROM shop_items ORDER BY id") as cursor:
+            async with db.execute("SELECT id, name, price, is_key, is_protected,role_id FROM shop_items ORDER BY id") as cursor:
                 items = await cursor.fetchall()
 
         if not items:
@@ -743,7 +760,7 @@ class AdminView(discord.ui.View):
             color=discord.Color.blue()
         )
 
-        for item_id, name, price, is_key, is_protected in items:
+        for item_id, name, price, is_key, is_protected, role_id in items:
             marks = ""
             if is_key:
                 marks += "🔑 "
@@ -752,7 +769,7 @@ class AdminView(discord.ui.View):
 
             embed.add_field(
                 name=f"ID: {item_id}",
-                value=f"{marks}**{name}** (Цена: {price:,})",
+                value=f"{marks}**{tagged(name,role_id)}** (Цена: {price:,})",
                 inline=True
             )
 
