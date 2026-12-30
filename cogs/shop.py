@@ -1,4 +1,3 @@
-from ui.spec_menu import Entry
 from core import specs
 import re
 import discord
@@ -581,6 +580,7 @@ class ItemBuyButton(discord.ui.Button):
             owner_id=owner_id,
             page=getattr(self.view, "page", 0),
             per_page=getattr(self.view, "per_page", 5),
+            owned_specs=getattr(self.view, "owned_specs", ()),
         )
 
         try:
@@ -601,10 +601,79 @@ def tagged(name,role_id=None):
     return f"{prefix}{kind}: {name[len(prefix):]}"
 
 
+class SpecBuyButton(discord.ui.Button):
+    def __init__(self, key, shop):
+        self.key, self.shop = key, shop
+        price = specs.CAT[key][1]
+        owned = key in shop.owned_specs
+        super().__init__(label="Куплено" if owned else f"{price:,}",
+                         emoji=None if owned else _normalize_button_emoji(shop.symbol),
+                         style=discord.ButtonStyle.success,
+                         disabled=owned or shop.is_beggar or shop.user_balance < price)
+
+    async def callback(self, interaction):
+        if not await _ensure_shop_owner(interaction, self.shop.owner_id):
+            return
+        name, price, _, desc = specs.CAT[self.key]
+        warning = "\nШтрафы начисляются и в дни отсутствия." if self.key == "curse" else ""
+        await interaction.response.send_message(
+            f"Купить и активировать **{name}** за **{price:,}** {self.shop.symbol}?\n"
+            f"{desc}\nСмена специализации доступна раз в 72 часа.{warning}",
+            view=SpecPurchaseConfirm(interaction.user.id, self.key, self.shop, interaction.message),
+            ephemeral=True,
+        )
+
+
+class SpecPurchaseConfirm(discord.ui.View):
+    def __init__(self, uid, key, shop, message):
+        super().__init__(timeout=90)
+        self.uid, self.key, self.shop, self.message = uid, key, shop, message
+
+    async def interaction_check(self, interaction):
+        return await _ensure_shop_owner(interaction, self.uid)
+
+    @discord.ui.button(label="Купить и активировать", style=discord.ButtonStyle.success)
+    async def confirm(self, interaction, button):
+        await interaction.response.defer()
+        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                # The quoted full price also prevents a repeated purchase from a stale menu.
+                await specs.choose(db, interaction.user, self.key, time.time(), specs.CAT[self.key][1])
+                await db.commit()
+            except ValueError as exc:
+                await db.rollback()
+                await interaction.edit_original_response(content=str(exc), view=None)
+                return
+            balance, bank = await specs.row(db, "SELECT balance,bank_balance FROM users WHERE user_id=?", self.uid)
+            owned = {key for key, in await db.execute_fetchall("SELECT kind FROM careers WHERE uid=?", (self.uid,))}
+        self.stop()
+        await interaction.edit_original_response(
+            content=f"✅ **{specs.CAT[self.key][0]}** приобретена и активирована. Управление в `/items`.",
+            view=None,
+        )
+        self.shop.user_balance, self.shop.bank_balance = balance, bank
+        self.shop.owned_specs = owned
+        self.shop.build_ui()
+        try:
+            await self.message.edit(view=self.shop)
+        except discord.HTTPException:
+            pass
+
+    @discord.ui.button(label="Отмена", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction, button):
+        self.stop()
+        await interaction.response.edit_message(content="Покупка отменена.", view=None)
+
+
 class StoreView(discord.ui.LayoutView):
-    def __init__(self, items, symbol, user_balance=0, bank_balance=0, is_beggar=False, owner_id=None, page=0, per_page=5):
+    def __init__(self, items, symbol, user_balance=0, bank_balance=0, is_beggar=False, owner_id=None, page=0, per_page=5, owned_specs=()):
         super().__init__(timeout=180)
-        self.items = list(items)
+        self.owned_specs = set(owned_specs)
+        self.items = [item for item in items if not isinstance(item[0], str)]
+        self.items.extend((f"spec:{key}", f"Специализация: {data[0]}", data[1], None, 0, data[3], None, None)
+                          for key, data in specs.CAT.items())
+        self.items.sort(key=lambda item: item[2])
         self.symbol = symbol
         self.user_balance = user_balance
         self.bank_balance = bank_balance
@@ -635,7 +704,11 @@ class StoreView(discord.ui.LayoutView):
         for index, item in enumerate(page_items):
             item_id, name, price, role_id, add_balance, message, stock, expires_at = item
 
-            lines = [f"**{tagged(name,role_id)}**", f"Цена: **{price:,}** {self.symbol}"]
+            spec_key = item_id.removeprefix("spec:") if isinstance(item_id, str) else None
+            if spec_key:
+                lines = [f"**{name}**", "Приобретено • управление в `/items`" if spec_key in self.owned_specs else f"Цена: **{price:,}** {self.symbol}"]
+            else:
+                lines = [f"**{tagged(name,role_id)}**", f"Цена: **{price:,}** {self.symbol}"]
 
             if stock is not None:
                 lines.append(f"📦 Осталось: **{stock}** шт.")
@@ -665,7 +738,7 @@ class StoreView(discord.ui.LayoutView):
 
             section = discord.ui.Section(
                 discord.ui.TextDisplay(card_text),
-                accessory=ItemBuyButton(
+                accessory=SpecBuyButton(spec_key, self) if spec_key else ItemBuyButton(
                     item,
                     self.symbol,
                     stock,
@@ -683,7 +756,6 @@ class StoreView(discord.ui.LayoutView):
 
         container = discord.ui.Container(*components, accent_colour=SHOP_COLOR)
         self.add_item(container)
-        self.add_item(discord.ui.ActionRow(Entry(self.owner_id,DB_PATH)))
 
         if self.max_pages > 1:
             nav_row = discord.ui.ActionRow()
@@ -816,10 +888,7 @@ class Shop(commands.Cog):
 
             async with db.execute("SELECT id, name, price, role_id, add_balance, message, stock, expires_at FROM shop_items WHERE price > 0 ORDER BY price ASC") as cursor:
                 items = await cursor.fetchall()
-
-        if not items:
-            await interaction.response.send_message("🛒 Магазин пуст.", ephemeral=True)
-            return
+            owned_specs = {key for key, in await db.execute_fetchall("SELECT kind FROM careers WHERE uid=?", (interaction.user.id,))}
 
         is_beggar = _is_beggar_member(interaction.user)
         view = StoreView(
@@ -828,7 +897,8 @@ class Shop(commands.Cog):
             user_balance=user_balance,
             bank_balance=bank_balance,
             is_beggar=is_beggar,
-            owner_id=interaction.user.id
+            owner_id=interaction.user.id,
+            owned_specs=owned_specs,
         )
         await interaction.response.send_message(view=view)
 
