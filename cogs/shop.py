@@ -620,16 +620,16 @@ class SpecBuyButton(discord.ui.Button):
             return
         name, price, _, desc = specs.CAT[self.key]
         warning = {
-            "curse": "Штрафы действуют и в дни отсутствия. За 20, 25, 28 или 30 выполненных заданий вы получите один бонус в размере 10 000, 25 000, 40 000 или 75 000 монет соответственно.",
-            "luck": "Стандартные шансы смен — редкая 14%, золотая 11%, бриллиантовая 1%, интерактивная 15%, провал 3%.",
-            "risk": "Шансы выплат — 30% без выплаты, 20% половина, 25% обычная, 15% тройная, 8% пятикратная, 2% десятикратная.",
-            "clock": "В запасе помещается до четырёх смен.",
+            "curse": "**Итоговый бонус за выполненные задания**\n20-24 → 10 000 монет\n25-27 → 25 000 монет\n28-29 → 40 000 монет\n30 из 30 → 75 000 монет\n\nБонус выдаётся один раз. Начать можно раз за сезон, если до вайпа осталось хотя бы 30 полных дней.",
+            "luck": "**Шансы в `/work`**\nРедкая смена 14%, бриллиантовая 1%, интерактивная 15%, провал 3%. Шанс золотой смены выше на 4 процентных пункта. Например, вместо 7% будет 11%.",
+            "risk": "**Пример для смены на 1 000 монет до дополнительного риска**\n30% → 0 монет\n20% → 500 монет\n25% → 1 000 монет\n15% → 3 000 монет\n8% → 5 000 монет\n2% → 10 000 монет",
+            "clock": "**Как работает запас**\nПервый час открывает обычную смену. Каждый следующий полный час добавляет одну запасную, пока их не станет три. Если запас полон, дальше смены не копятся.",
         }[self.key]
         if self.key != "curse":
-            warning += "\nСменить специализацию можно через 72 часа."
+            warning += "\n\nПокупка действует до вайпа. Сменить специализацию можно через 72 часа в `/items`."
         await interaction.response.send_message(
-            f"Купить и активировать **{_SPEC_ICONS.get(self.key, '✨')} Специализация: {name}** за **{price:,}** {self.shop.symbol}?\n"
-            f"{desc}\n{warning} Покупка действует до вайпа.",
+            f"**{_SPEC_ICONS.get(self.key, '✨')} Специализация: {name}**\n{desc}\n\n{warning}\n\n"
+            f"Купить и сразу активировать за **{price:,}** {self.shop.symbol}?",
             view=SpecPurchaseConfirm(interaction.user.id, self.key, self.shop, interaction.message),
             ephemeral=True,
         )
@@ -705,7 +705,7 @@ class StoreView(discord.ui.LayoutView):
             components.append(discord.ui.MediaGallery(discord.MediaGalleryItem(media=SHOP_BANNER_URL)))
             components.append(discord.ui.Separator(visible=True))
 
-        components.append(discord.ui.TextDisplay("## 🛒 Магазин\nСпециализации дают бонусы в боте и не выдают роль Discord. Активна только одна. Управление в `/items`."))
+        components.append(discord.ui.TextDisplay("## 🛒 Магазин\nСпециализация меняет правила заработка в боте. Роль Discord не выдаётся. Активна только одна специализация. Управление в `/items`.\nНажмите на цену, чтобы посмотреть условия. Покупку нужно подтвердить."))
         components.append(discord.ui.Separator(visible=True))
 
         start_idx = self.page * self.per_page
