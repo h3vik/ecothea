@@ -615,10 +615,17 @@ class SpecBuyButton(discord.ui.Button):
         if not await _ensure_shop_owner(interaction, self.shop.owner_id):
             return
         name, price, _, desc = specs.CAT[self.key]
-        warning = "\nШтрафы начисляются и в дни отсутствия." if self.key == "curse" else ""
+        warning = {
+            "curse": "Штрафы действуют и в дни отсутствия. За 20, 25, 28 или 30 выполненных заданий вы получите один бонус в размере 10 000, 25 000, 40 000 или 75 000 монет соответственно.",
+            "luck": "Стандартные шансы смен — редкая 14%, золотая 11%, бриллиантовая 1%, интерактивная 15%, провал 3%.",
+            "risk": "Шансы выплат — 30% без выплаты, 20% половина, 25% обычная, 15% тройная, 8% пятикратная, 2% десятикратная.",
+            "clock": "В запасе помещается до четырёх смен.",
+        }[self.key]
+        if self.key != "curse":
+            warning += "\nСменить специализацию можно через 72 часа."
         await interaction.response.send_message(
-            f"Купить и активировать **{name}** за **{price:,}** {self.shop.symbol}?\n"
-            f"{desc}\nСмена специализации доступна раз в 72 часа.{warning}",
+            f"Купить и активировать **{specs.ICONS[self.key]} Специализация: {name}** за **{price:,}** {self.shop.symbol}?\n"
+            f"{desc}\n{warning} Покупка действует до вайпа.",
             view=SpecPurchaseConfirm(interaction.user.id, self.key, self.shop, interaction.message),
             ephemeral=True,
         )
@@ -649,7 +656,7 @@ class SpecPurchaseConfirm(discord.ui.View):
             owned = {key for key, in await db.execute_fetchall("SELECT kind FROM careers WHERE uid=?", (self.uid,))}
         self.stop()
         await interaction.edit_original_response(
-            content=f"✅ **{specs.CAT[self.key][0]}** приобретена и активирована. Управление в `/items`.",
+            content=f"✅ **{specs.ICONS[self.key]} Специализация: {specs.CAT[self.key][0]}** приобретена и активирована. Управление в `/items`.",
             view=None,
         )
         self.shop.user_balance, self.shop.bank_balance = balance, bank
@@ -671,7 +678,7 @@ class StoreView(discord.ui.LayoutView):
         super().__init__(timeout=180)
         self.owned_specs = set(owned_specs)
         self.items = [item for item in items if not isinstance(item[0], str)]
-        self.items.extend((f"spec:{key}", f"Специализация: {data[0]}", data[1], None, 0, data[3], None, None)
+        self.items.extend((f"spec:{key}", f"{specs.ICONS[key]} Специализация: {data[0]}", data[1], None, 0, data[3], None, None)
                           for key, data in specs.CAT.items())
         self.items.sort(key=lambda item: item[2])
         self.symbol = symbol
@@ -694,7 +701,7 @@ class StoreView(discord.ui.LayoutView):
             components.append(discord.ui.MediaGallery(discord.MediaGalleryItem(media=SHOP_BANNER_URL)))
             components.append(discord.ui.Separator(visible=True))
 
-        components.append(discord.ui.TextDisplay("## 🛒 Магазин\nНажмите на кнопку рядом с предметом, чтобы мгновенно купить его."))
+        components.append(discord.ui.TextDisplay("## 🛒 Магазин\nСпециализации дают бонусы в боте и не выдают роль Discord. Активна только одна. Управление в `/items`."))
         components.append(discord.ui.Separator(visible=True))
 
         start_idx = self.page * self.per_page
@@ -720,7 +727,7 @@ class StoreView(discord.ui.LayoutView):
                     lines.append("⏳ **Время вышло**")
 
             if "Нищий" in name:
-                message="Долг 1 000 000. Смена раз в минуту. Премии до выхода в ноль. Специализации приостанавливаются."
+                message="Долг 1 000 000. Смена раз в минуту. Премии до выхода в ноль. Бонусы специализаций приостанавливаются."
             if message:
                 lines.append(message)
 

@@ -91,7 +91,7 @@ class Profile(commands.Cog):
         if is_beggar_now and not hidden:
             embed.description+="\n🥺 **Нищий** · "+("125 за смену" if aid_done or amount>=0 else f"До выхода в ноль {fmt(-amount)}")
         elif info and not hidden:
-            embed.description+="\n✨ "+info
+            embed.description+="\n"+info
         embed.description+=f"\n\n📦 Кейсов **{cases_opened}**   •   📜 Квестов **{quests_completed}**   •   📅 Дейликов **{total}**"
         if target_user.id==viewer.id:embed.set_footer(text="Специализации и улучшения • /items")
         has_parasite_role = any(r.id == PARASITE_ROLE_ID for r in target_user.roles)
