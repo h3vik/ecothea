@@ -6,6 +6,10 @@ from core.config import DB_TIMEOUT
 from ui.market_art import put, mix, INK, WHITE, number, png
 
 
+_SPEC_ICONS = {"luck": "🍀", "risk": "🎲", "curse": "💀", "clock": "⏳"}
+_SPEC_ICONS.update(getattr(sp, "ICONS", {}))
+
+
 def banner(k, price, status):
     name, _, accent, _ = sp.CAT[k]
     im = Image.new("RGB", (820, 192), INK)
@@ -74,7 +78,7 @@ class Menu(discord.ui.View):
         self.uid = uid
         select = discord.ui.Select(
             options=[
-                discord.SelectOption(label=v[0], value=key, default=k == key)
+                discord.SelectOption(label=v[0], emoji=_SPEC_ICONS.get(key, '✨'), value=key, default=k == key)
                 for key, v in sp.CAT.items() if key in owned_keys
             ]
         )
