@@ -15,7 +15,7 @@ GOODS = {
     "order": (
         "📜 Дополнительный контракт",
         7500,
-        f"Через /use возьмите заказ на 5 дней. Нужно отработать 20 смен, получить 80 выплат за чат и заработать 30 000 {COIN}. Награда 22 000 {COIN}. При просрочке заказ сгорит. Залог не нужен.",
+        f"Через /use возьмите заказ на 5 дней параллельно с обычным контрактом. Нужно отработать 20 смен, получить 80 выплат за чат и заработать 30 000 {COIN}. Награда 22 000 {COIN}. При просрочке заказ сгорит. Залог не нужен.",
     ),
 }
 ORDER = ("Большой заказ", 120, 22000, {"work": 20, "chat_paid": 80, "earn": 30000})
@@ -183,6 +183,9 @@ async def migrate(db):
 
     await db.execute("BEGIN IMMEDIATE")
     if await db.execute_fetchall("SELECT 1 FROM sqlite_master WHERE name='season_goods'"):
+        await db.execute("""UPDATE shop_items SET message=? WHERE id=(SELECT id FROM season_goods WHERE code='order')
+                         AND message LIKE 'Через /use возьмите заказ на 5 дней. Нужно отработать 20 смен,%'""",
+                         (GOODS["order"][2],))
         return
     if "role_id" not in {row[1] for row in await db.execute_fetchall("PRAGMA table_info(shop_items)")}:
         await db.execute("ALTER TABLE shop_items ADD COLUMN role_id INTEGER")

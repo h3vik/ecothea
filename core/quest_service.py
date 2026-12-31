@@ -23,10 +23,14 @@ def rollover(state, now):
     for p, stamp in keys.items():
         if state.get(p, {}).get("stamp") != stamp:
             state[p] = {"stamp": stamp, "counts": {}, "unique": {}}
-    contract = state.get("contract")
-    if contract and not contract.get("complete") and now.timestamp() >= contract["end"]:
-        state["expired_contract"] = [contract["name"], contract.get("deposit", 0)]
-        del state["contract"]
+    # Older saves stored the item-backed order in the ordinary contract slot.
+    if (state.get("contract") or {}).get("order") and not state.get("order"):
+        state["order"] = state.pop("contract")
+    for slot in ("contract", "order"):
+        contract = state.get(slot)
+        if contract and not contract.get("complete") and now.timestamp() >= contract["end"]:
+            state["expired_" + slot] = [contract["name"], contract.get("deposit", 0)]
+            del state[slot]
     if state.get("last_full") not in (keys["daily"], periods(now - timedelta(days=1))["daily"]):
         state["streak"] = 0
 
@@ -71,12 +75,13 @@ def record(state, now, increments, unique, channel):
                 run["n"] = run.get("n", 0) + 1 if run.get("date") == yesterday else 1
                 run["date"] = day
                 counts[streak] = max(counts.get(streak, 0), run["n"])
-    contract = state.get("contract")
-    if contract and not contract.get("complete"):
-        for k, target in contract["goals"].items():
-            contract["progress"][k] = min(target, contract["progress"].get(k, 0) + increments.get(k, 0))
-        if contract["progress"] == contract["goals"]:
-            contract["complete"] = True
+    for slot in ("contract", "order"):
+        contract = state.get(slot)
+        if contract and not contract.get("complete"):
+            for k, target in contract["goals"].items():
+                contract["progress"][k] = min(target, contract["progress"].get(k, 0) + increments.get(k, 0))
+            if contract["progress"] == contract["goals"]:
+                contract["complete"] = True
 
 
 def complete_sets(state, rows, now):
@@ -430,9 +435,12 @@ async def claim(db, member, qid, now, delivered=None):
 async def action(db, member, op, now):
     uid = member.id
     state, _, _ = await sync(db, uid, member, now, review=True)
-    contract = state.get("contract")
+    slot = "order" if op in ("order", "order_pay") else "contract"
+    contract = state.get(slot)
     coins = 0
     if op in CONTRACTS or op == "order":
+        if contract and slot == "order":
+            raise QuestError("Большой заказ уже есть. Завершите его и заберите оплату или дождитесь истечения срока. Предмет сохранён.")
         if contract:
             raise QuestError(
                 "Сначала завершите текущий контракт и заберите оплату или дождитесь окончания срока."
@@ -447,8 +455,8 @@ async def action(db, member, op, now):
             if not result.rowcount:
                 raise QuestError(f"Для залога нужно {deposit:,} {COIN} в кошельке.")
         payout = base if op == "order" else bonus("deal", base, now)
-        state.pop("expired_contract", None)
-        state["contract"] = dict(
+        state.pop("expired_" + slot, None)
+        state[slot] = dict(
             name=name,
             goals=goals,
             progress={},
@@ -460,12 +468,12 @@ async def action(db, member, op, now):
         text = f"Подписан контракт «{name}». Награда **{payout:,}** {COIN}. Условия в `/quests`."
         if deposit:
             text += f" Залог **{deposit:,}** {COIN} вернётся при выполнении."
-    elif op == "contract_pay":
+    elif op in ("contract_pay", "order_pay"):
         if not contract or not contract.get("complete"):
             raise QuestError("Нет готового контракта.")
         deposit = contract.get("deposit", 0)
         coins = contract["coins"] + deposit
-        del state["contract"]
+        del state[slot]
         text = f"Получено **{coins:,}** {COIN}."
         if deposit:
             text += f" В сумму входит возврат залога **{deposit:,}** {COIN}."
@@ -496,7 +504,7 @@ async def action(db, member, op, now):
     if coins:
         await db.execute(
             "UPDATE users SET eco_source=?,balance=balance+? WHERE user_id=?",
-            ("contract" if op == "contract_pay" else "quest", coins, uid),
+            ("contract" if op in ("contract_pay", "order_pay") else "quest", coins, uid),
         )
     await save(db, uid, state)
     return text
