@@ -13,6 +13,8 @@ class Changed(Exception):
 
 async def migrate(db):
     await db.execute("BEGIN IMMEDIATE")
+    if "pirate_token" not in {r[1] for r in await db.execute_fetchall("PRAGMA table_info(inventory)")}:
+        await db.execute("ALTER TABLE inventory ADD COLUMN pirate_token INTEGER")
     if await db.execute_fetchall("SELECT 1 FROM sqlite_master WHERE name='trade_receipts'"):
         return
     await db.execute("ALTER TABLE inventory ADD COLUMN prize_case INTEGER")
@@ -66,7 +68,7 @@ class Item:
         return max(0, base * self.charges // 10 if self.code == "energy" else base // 2)
 
 
-async def bag(db, uid, ids=None):
+async def bag(db, uid, ids=None, *, guild=None):
     if ids is not None and not ids:
         return []
     sql = """SELECT i.id,s.id,coalesce(c.name,s.name),s.role_id,i.charges,g.code,coalesce(s.price,0),
@@ -74,17 +76,25 @@ async def bag(db, uid, ids=None):
          WHEN c.id IS NOT NULL THEN 'case' ELSE 'item' END,coalesce(s.add_balance,0),s.message
          FROM inventory i JOIN shop_items s ON s.id=i.item_id
          LEFT JOIN season_goods g ON g.id=s.id LEFT JOIN cases c ON s.name='Кейс: '||c.id
-         WHERE i.user_id=?"""
+         WHERE i.user_id=? AND i.pirate_token IS NULL"""
     args = [uid]
     if ids is not None:
         sql += " AND i.id IN (" + ",".join("?" for _ in ids) + ")"
         args.extend(ids)
-    return [Item(*r) for r in await db.execute_fetchall(sql + " ORDER BY i.id DESC", args)]
+    items = [Item(*r) for r in await db.execute_fetchall(sql + " ORDER BY i.id DESC", args)]
+    if isinstance(guild, int) and (ids is None or any(i < 0 for i in ids)):
+        # Negative IDs isolate token rows from inventory autoincrement IDs.
+        from core.pirate import pending
+        tokens = [Item(-tid, 0, "Пиратский жетон · 7 дней", None, 1, None, 0, None, 0,
+                       "token", 0, None) for tid, in await pending(db, guild, uid)
+                  if ids is None or -tid in ids]
+        return tokens + items
+    return items
 
 
-async def check(db, uid, items):
+async def check(db, uid, items, *, guild=None):
     by_id = {x.id: x for x in items}
-    if len(by_id) != len(items) or {x.id: x for x in await bag(db, uid, by_id)} != by_id:
+    if len(by_id) != len(items) or {x.id: x for x in await bag(db, uid, by_id, guild=guild)} != by_id:
         raise Changed("Инвентарь изменился. Проверьте предметы и составьте предложение заново.")
 
 
@@ -136,7 +146,7 @@ def validate(offers):
             raise Changed("Проверьте количество предметов и сумму.")
 
 
-async def settle(db, token, players, offers, *, gift_by=None):
+async def settle(db, token, players, offers, *, gift_by=None, guild=None):
     validate(offers)
     giver = donor(offers)
     if giver is not None and players[giver] != gift_by:
@@ -152,7 +162,7 @@ async def settle(db, token, players, offers, *, gift_by=None):
         if not receipt.rowcount:
             raise Changed("Этот обмен уже проведён.")
         for uid, o in zip(players, offers):
-            await check(db, uid, o.items)
+            await check(db, uid, o.items, guild=guild)
             await db.execute("INSERT OR IGNORE INTO users(user_id) VALUES(?)", (uid,))
             if o.coins:
                 debit = await db.execute(
@@ -165,9 +175,15 @@ async def settle(db, token, players, offers, *, gift_by=None):
         for side, o in enumerate(offers):
             other = players[1 - side]
             for item in o.items:
-                changed = await db.execute(
-                    "UPDATE inventory SET user_id=? WHERE id=? AND user_id=?", (other, item.id, players[side])
-                )
+                if item.category == "token":
+                    changed = await db.execute(
+                        """UPDATE pirate_tokens SET uid=? WHERE id=? AND guild=?
+                           AND uid=? AND activated IS NULL""", (other, -item.id, guild, players[side])
+                    )
+                else:
+                    changed = await db.execute(
+                        "UPDATE inventory SET user_id=? WHERE id=? AND user_id=?", (other, item.id, players[side])
+                    )
                 if not changed.rowcount:
                     raise Changed("Один из предметов уже недоступен.")
             if o.net:
