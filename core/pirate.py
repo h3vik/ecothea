@@ -1,5 +1,4 @@
-"""One persistent draw per guild and wipe. Writes use the caller's transaction."""
-import os
+"""Independent draws per eligible action. Writes use the caller's transaction."""
 import secrets
 import time
 from dataclasses import dataclass
@@ -10,11 +9,29 @@ DURATION = DAY * 7
 SEASON = "coalesce((SELECT revision FROM quest_resets WHERE user_id=-1),0)"
 
 
+# Exact winning tickets per draw. Each standard tier doubles the odds.
+SCALE = 137_500
+WORK = 1
+DAILY = 10
+CASES = {1: 1, 2: 2, 3: 4, 4: 8, 5: 16, 6: 10, 7: 10, 8: 10}
+
+
 async def init(db):
+    legacy = any(r[1] == "unlock" for r in await db.execute_fetchall("PRAGMA table_info(pirate_tokens)"))
+    if legacy:
+        await db.execute("CREATE TEMP TABLE saved_claims AS SELECT token,sku FROM pirate_claims")
+        await db.execute("DROP TABLE pirate_claims")
+        await db.execute("ALTER TABLE pirate_tokens RENAME TO old_pirate_tokens")
     await db.execute("""CREATE TABLE IF NOT EXISTS pirate_tokens(
-        id INTEGER PRIMARY KEY, guild INTEGER NOT NULL, season INTEGER NOT NULL,
-        unlock REAL NOT NULL, uid INTEGER, source TEXT, won REAL, activated REAL,
-        UNIQUE(guild,season))""")
+        id INTEGER PRIMARY KEY AUTOINCREMENT, guild INTEGER NOT NULL, season INTEGER NOT NULL,
+        uid INTEGER NOT NULL, source TEXT, won REAL, activated REAL)""")
+    if legacy:
+        await db.execute("""INSERT INTO pirate_tokens(id,guild,season,uid,source,won,activated)
+            SELECT id,guild,season,uid,source,won,activated FROM old_pirate_tokens WHERE uid IS NOT NULL""")
+        await db.execute("DROP TABLE old_pirate_tokens")
+    await db.execute("""CREATE TABLE IF NOT EXISTS pirate_attempts(
+        guild INTEGER, season INTEGER, source TEXT, attempts INTEGER NOT NULL,
+        PRIMARY KEY(guild,season,source))""")
     await db.execute("CREATE INDEX IF NOT EXISTS pirate_owner ON pirate_tokens(guild,uid,activated)")
     await db.execute("""CREATE TABLE IF NOT EXISTS pirate_claims(
         token INTEGER NOT NULL REFERENCES pirate_tokens(id), sku TEXT NOT NULL,
@@ -22,45 +39,42 @@ async def init(db):
     await db.execute("""CREATE TABLE IF NOT EXISTS pirate_shifts(
         guild INTEGER NOT NULL, uid INTEGER NOT NULL, stamp REAL NOT NULL,
         PRIMARY KEY(guild,uid))""")
-
-
-async def schedule(db, guild, now, after_wipe=False):
-    span = 90 * DAY
-    if not after_wipe or os.getenv("ECOTHEA_SEASON_END"):
-        remaining = specs.cutoff(now) - now
-        if remaining > 0:
-            span = remaining
-    unlock = now + secrets.randbelow(max(1, int(span - min(DURATION, span / 10))))
-    await db.execute(f"INSERT OR IGNORE INTO pirate_tokens(guild,season,unlock) VALUES(?,{SEASON},?)",
-                     (guild, unlock))
+    if legacy:
+        await db.execute("INSERT INTO pirate_claims SELECT token,sku FROM saved_claims")
+        await db.execute("DROP TABLE saved_claims")
 
 
 async def new_season(db, guild):
     await db.execute("DELETE FROM pirate_shifts WHERE guild=?", (guild,))
-    await schedule(db, guild, time.time(), True)
 
 
-async def roll(db, interaction, source, now):
+async def roll(db, interaction, source, now, *, case_id=None):
     guild = getattr(getattr(interaction, "guild", None), "id", None)
     if not isinstance(guild, int) or source not in ("daily", "case", "work"):
         return False
     uid = interaction.user.id
-    row = await specs.row(db, f"SELECT unlock,uid FROM pirate_tokens WHERE guild=? AND season={SEASON}", guild)
-    if not row:
-        await schedule(db, guild, now)
-    elif row[1] is not None:
-        return False
+    scale = SCALE
+    chance = DAILY
+    if source == "case":
+        if not isinstance(case_id, int):
+            return False
+        chance = CASES.get(case_id, CASES[1])
+        source = f"case:{case_id}"
     if source == "work":
+        scale = 34_000
+        chance = WORK
         shift = await db.execute("""INSERT INTO pirate_shifts VALUES(?,?,?)
             ON CONFLICT(guild,uid) DO UPDATE SET stamp=excluded.stamp
             WHERE excluded.stamp-pirate_shifts.stamp >= 3600""", (guild, uid, now))
         if not shift.rowcount:
             return False
-    if row and row[0] > now:
+    await db.execute(f"""INSERT INTO pirate_attempts VALUES(?,{SEASON},?,1)
+        ON CONFLICT(guild,season,source) DO UPDATE SET attempts=attempts+1""", (guild,source))
+    if secrets.randbelow(scale) >= chance:
         return False
-    result = await db.execute(f"""UPDATE pirate_tokens SET uid=?,source=?,won=?
-        WHERE guild=? AND season={SEASON} AND uid IS NULL AND unlock<=?""", (uid,source,now,guild,now))
-    return result.rowcount == 1
+    await db.execute(f"""INSERT INTO pirate_tokens(guild,season,uid,source,won)
+        VALUES(?,{SEASON},?,?,?)""", (guild,uid,source,now))
+    return True
 
 
 @dataclass(frozen=True)
