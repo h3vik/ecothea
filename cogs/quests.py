@@ -324,11 +324,15 @@ class QuestView(discord.ui.LayoutView):
 
         parts = [
             Text(
-                "## 📜 Контракты\nМожно взять один заказ. Завершите его и заберите оплату или дождитесь окончания срока."
+                "## 📜 Контракты\nМожно выполнять один обычный контракт и один «Большой заказ» одновременно. Дополнительный контракт запускается через `/use`."
             )
         ]
-        c = state.get("contract")
-        if c:
+        if state.get("expired_order"):
+            parts.append(Text("Срок большого заказа истёк. Дополнительного списания нет."))
+        for slot in ("contract", "order"):
+            c = state.get(slot)
+            if not c:
+                continue
             lines = [
                 f"### {c['name']}  ·  {number(c['coins'])} {self.symbol}",
                 "✅ Все условия выполнены" if c.get("complete") else f"Срок <t:{c['end']}:R>",
@@ -347,15 +351,15 @@ class QuestView(discord.ui.LayoutView):
                     Text("\n".join(lines)),
                     Row(
                         Button(
-                            "Получить выплату",
-                            "contract_pay",
+                            "Забрать за заказ" if slot == "order" else "Получить выплату",
+                            slot + "_pay",
                             disabled=not c.get("complete"),
                             style=STYLE.success,
                         )
                     ),
                 ]
             )
-        else:
+        if not state.get("contract"):
             if state.get("expired_contract"):
                 old, fee = state["expired_contract"]
                 parts.append(
