@@ -43,8 +43,8 @@ class PirateTest(unittest.IsolatedAsyncioTestCase):
         return NS(user=m,guild=self.guild,guild_id=self.guild.id,response=AsyncMock(),followup=AsyncMock(),
                   channel=None,message=AsyncMock(),edit_original_response=AsyncMock())
 
-    async def preset(self, delay=0, activate=False):
-        await self.db.execute("INSERT INTO pirate_tokens(guild,season,unlock) VALUES(55,0,?)",(self.now+delay,))
+    async def preset(self, activate=False):
+        self.enterContext(patch.object(pirate.secrets,"randbelow",return_value=0))
         if activate:
             self.assertTrue(await pirate.roll(self.db,self.i,"daily",self.now))
             self.assertTrue(await pirate.activate(self.db,55,1,1,self.now))
@@ -61,8 +61,40 @@ class PirateTest(unittest.IsolatedAsyncioTestCase):
         return next(v for v in menu.walk_children()
                     if isinstance(v,shop.ItemBuyButton) and v.item_data[0]==407)
 
+    async def test_legacy(self):
+        await self.db.executescript("""
+            PRAGMA foreign_keys=ON;
+            DROP TABLE pirate_tokens;
+            CREATE TABLE pirate_tokens(id INTEGER PRIMARY KEY,guild,season,unlock,uid,source,won,activated,UNIQUE(guild,season));
+            INSERT INTO pirate_tokens VALUES(5,55,0,0,1,'work',1,2),(6,55,1,0,1,'daily',3,NULL),(7,55,2,4,NULL,NULL,NULL,NULL);
+            INSERT INTO pirate_claims VALUES(5,'407');
+            BEGIN IMMEDIATE;
+        """)
+        await pirate.init(self.db)
+        await pirate.init(self.db)
+        self.assertEqual(await self.q("SELECT id,activated FROM pirate_tokens ORDER BY id"),[(5,2),(6,None)])
+        self.assertEqual(await self.q("SELECT * FROM pirate_claims"),[(5,'407')])
+        self.assertEqual(await self.q("PRAGMA foreign_key_check"),[])
+
+    async def test_case_rates(self):
+        self.assertEqual(pirate.SCALE, 137500)
+        self.assertEqual(pirate.CASES, dict(enumerate([1,2,4,8,16,10,10,10], 1)))
+        for key,rate in pirate.CASES.items():
+            with patch.object(pirate.secrets,"randbelow",side_effect=[rate,rate-1]):
+                for expected in (False,True):
+                    self.assertEqual(await pirate.roll(self.db,self.i,"case",self.now,case_id=key),expected)
+        self.assertEqual(await self.q("SELECT sum(attempts) FROM pirate_attempts"),[(16,)])
+
+    async def test_command_odds(self):
+        for source,scale,threshold in (("daily",137500,10),("work",34000,1)):
+            with patch.object(pirate.secrets,"randbelow",side_effect=[threshold,threshold-1]) as draw:
+                self.assertFalse(await pirate.roll(self.db,self.i,source,self.now))
+                self.assertTrue(await pirate.roll(self.db,self.i,source,self.now+86400))
+                draw.assert_called_with(scale)
+
     async def test_clock_and_race(self):
-        await self.preset(300)
+        await self.preset()
+        pirate.secrets.randbelow.side_effect = [pirate.WORK,0,0,0]
         self.assertFalse(await pirate.roll(self.db,self.i,"work",self.now))
         self.assertFalse(await pirate.roll(self.db,self.i,"work",self.now+350))
         self.assertFalse(await pirate.roll(self.db,self.i,"quest",self.now+350))
@@ -72,11 +104,11 @@ class PirateTest(unittest.IsolatedAsyncioTestCase):
         async def submit(uid, source):
             async with aiosqlite.connect(self.path) as db:
                 await db.execute("BEGIN IMMEDIATE")
-                result = await pirate.roll(db,self.interaction(uid),source,self.now+4000)
+                result = await pirate.roll(db,self.interaction(uid),source,self.now+4000,case_id=1)
                 await db.commit()
                 return result
 
-        self.assertEqual(sum(await asyncio.gather(submit(1,"work"),submit(2,"case"),submit(1,"daily"))),1)
+        self.assertEqual(sum(await asyncio.gather(submit(1,"work"),submit(2,"case"),submit(1,"daily"))),3)
         self.guild.id = 56
         with patch.object(pirate.secrets,"randbelow",return_value=0):
             self.assertTrue(await pirate.roll(self.db,self.i,"daily",self.now))
@@ -90,7 +122,7 @@ class PirateTest(unittest.IsolatedAsyncioTestCase):
         modal = season_admin.ResetSeasonModal()
         modal.confirm_word._value = "RESET"
         await modal.on_submit(self.i)
-        self.assertEqual(await self.q("SELECT season,uid FROM pirate_tokens ORDER BY id"),[(0,1),(1,None)])
+        self.assertEqual(await self.q("SELECT season,uid FROM pirate_tokens ORDER BY id"),[(0,1)])
         self.assertFalse(await pirate.active(self.db,55,1))
         self.assertFalse(await pirate.activate(self.db,55,2,1,self.now))
         self.assertFalse(await pirate.activate(self.db,77,1,1,self.now))
@@ -172,7 +204,7 @@ class PirateTest(unittest.IsolatedAsyncioTestCase):
             await self.preset()
             self.i.user.guild_permissions.administrator = True
             await cog.daily.callback(cog,self.i)
-            self.assertEqual(await self.q("SELECT source FROM pirate_tokens"),[(None,)])
+            self.assertEqual(await self.q("SELECT source FROM pirate_tokens"),[])
             self.assertEqual(notify.await_count,2)
 
     async def test_case_order_and_loot(self):
@@ -182,7 +214,7 @@ class PirateTest(unittest.IsolatedAsyncioTestCase):
             order = []
 
             async def reel(i, case, items, hits, jp, lines):
-                self.assertEqual(hits.count(art.TOKEN),1)
+                self.assertEqual(hits.count(art.TOKEN),count)
                 self.assertEqual(len(hits),count)
                 order.append("stop")
 
