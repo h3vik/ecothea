@@ -246,6 +246,30 @@ class QuestTest(unittest.IsolatedAsyncioTestCase):
         active = board.contracts(await self.ledger())
         self.assertIn("`" + quests.describe("work", 3).replace("`", "") + "`", active[1].content)
 
+    async def test_legacy_order_parallel_payment(self):
+        now = self.now
+        await self.db.execute("INSERT OR REPLACE INTO users(user_id,balance) VALUES(1,2000)")
+        await qs.action(self.db, self.m, "order", now)
+        state = await self.ledger()
+        old = state["contract"] = state.pop("order")
+        old["progress"] = {"work": 19, "chat_paid": 79, "earn": 29900}
+        view = quests.QuestView(1, "contracts", {"order": old}, [], now, "🪙", False, [])
+        self.assertIn("Подписать", str(view.to_components()))
+        await qs.save(self.db, 1, state)
+        await qs.action(self.db, self.m, "start", now)
+        state = await self.ledger()
+        self.assertEqual(state["order"], old)
+        await qs.advance(self.db, 1, "work", member=self.m, now=now, earn=100)
+        await qs.advance(self.db, 1, "chat_paid", member=self.m, now=now)
+        state = await self.ledger()
+        self.assertTrue(state["order"]["complete"])
+        self.assertEqual(state["contract"]["progress"]["work"], 1)
+        await qs.action(self.db, self.m, "order_pay", now)
+        with self.assertRaises(qs.QuestError):
+            await qs.action(self.db, self.m, "order_pay", now)
+        self.assertIn("contract", await self.ledger())
+        self.assertEqual(await self.q("SELECT balance FROM users"), [(23400,)])
+
     async def test_contract_start_finish_expire(self):
         now = self.now
         await qs.advance(self.db, 1, "work", member=self.m, now=now, earn=150)
