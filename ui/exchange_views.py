@@ -125,7 +125,7 @@ class Picker(OwnerView):
             f"**Ваши предметы** · {page}\nОтметьте до {ex.MAX_SLOTS} экземпляров и нажмите «Применить». "
             "Чтобы убрать предмет, снимите отметку.\n"
             + (
-                "\n".join(f"• {display(x)}  ·  №{x.id}" for x in self.items if x.id in self.chosen)
+                "\n".join(f"• {display(x)}  ·  №{abs(x.id)}" for x in self.items if x.id in self.chosen)
                 or "Ничего не выбрано."
             )
         )
@@ -136,8 +136,10 @@ class Picker(OwnerView):
         if part:
             opts = []
             for x in part:
-                hint = f"№{x.id}"
-                if not self.trade:
+                hint = f"№{abs(x.id)}"
+                if x.category == "token":
+                    hint += " · не активирован, сохраняется после вайпа"
+                elif not self.trade:
                     hint += f" · выкуп за {number(x.quote)} мон."
                 elif x.quote:
                     hint += f" · приз из кейса, выкуп {number(x.quote)} мон."
@@ -272,7 +274,7 @@ class TradeView(discord.ui.View):
         await i.response.defer(thinking=True, ephemeral=True)
         t = self.trade
         async with connect(t.path) as db:
-            items = await ex.bag(db, i.user.id)
+            items = await ex.bag(db, i.user.id, guild=t.guild)
         if self.version != t.version or t.closed:
             return await i.edit_original_response(content="Обмен изменился. Откройте новый список.")
         if not items and not t.offers[t.players.index(i.user.id)].items:
@@ -315,7 +317,8 @@ class TradeView(discord.ui.View):
 
 
 class Trade:
-    def __init__(self, first, second, path):
+    def __init__(self, first, second, path, guild=None):
+        self.guild = guild
         self.path = path
         self.players = (first.id, second.id)
         self.names = (first.display_name, second.display_name)
@@ -415,7 +418,7 @@ class Trade:
                         raise ex.Changed("До 6 предметов на игрока.")
                     updated = replace(self.offers[side], **{op: value})
                     async with connect(self.path) as db:
-                        await ex.check(db, uid, updated.items)
+                        await ex.check(db, uid, updated.items, guild=self.guild)
                         balance = await db.execute_fetchall(
                             "SELECT balance FROM users WHERE user_id=?", (uid,)
                         )
@@ -444,7 +447,7 @@ class Trade:
                     self.ready[side] = not self.ready[side]
                     if all(self.ready):
                         async with connect(self.path) as db:
-                            await ex.settle(db, self.token, self.players, self.offers, gift_by=self.gift_by)
+                            await ex.settle(db, self.token, self.players, self.offers, gift_by=self.gift_by, guild=self.guild)
                         self.closed = True
                         status = "Готово"
                 else:
@@ -471,7 +474,7 @@ class Trade:
 async def invite(i, member, path):
     if i.user.id == member.id or member.bot:
         return await i.response.send_message("Выберите другого игрока.", ephemeral=True)
-    trade = Trade(i.user, member, path)
+    trade = Trade(i.user, member, path, getattr(i, "guild_id", None))
     await i.response.defer()
     text, files = await trade.render()
     trade.message = await i.edit_original_response(

@@ -73,6 +73,8 @@ def item_lot(name, role=False, maid=False):
 
 
 def inventory_lot(item):
+    if item.category == "token":
+        return TOKEN
     if item.category == "case":
         return Lot(item.label, "КЕЙС", "box", BLUE)
     if item.category == "key":
@@ -82,6 +84,7 @@ def inventory_lot(item):
 
 EMPTY = Lot("Пусто", "БЕЗ ПРИЗА", "empty", GRAY)
 RESET = Lot("Сброс КД", "WORK + DAILY", "reset", BLUE)
+TOKEN = Lot("", "", "token", GOLD)
 JACK = Lot("Джекпот", "ДЖЕКПОТ", "crown", GOLD)
 
 
@@ -213,6 +216,10 @@ def mark(im, kind, col, x, y, size):
 
 @lru_cache(maxsize=180)
 def tile(lot):
+    if lot == TOKEN:
+        im = prize_frame().copy()
+        stamp_coin(im, 77, 72, 110)
+        return im
     col = lot.color
     im = Image.new("RGB", (PITCH, 144), INK)
     d = ImageDraw.Draw(im)
@@ -229,20 +236,151 @@ def tile(lot):
     return im
 
 
+@lru_cache(maxsize=1)
+def medallion():
+    with Image.open(ASSETS / "pirate" / "coin.png") as face:
+        return face.convert("RGBA")
+
+
+def stamp_coin(canvas, x, y, diameter):
+    coin = medallion().resize((diameter, diameter), Image.Resampling.LANCZOS)
+    canvas.paste(coin, (x-diameter//2, y-diameter//2), coin)
+
+
+@lru_cache(maxsize=1)
+def prize_frame():
+    canvas = Image.new("RGB", (PITCH,144), INK)
+    with Image.open(ASSETS / "pirate" / "frame.png") as f:
+        art = f.convert("RGBA").resize((146,136), Image.Resampling.LANCZOS)
+        canvas.paste(art,(4,4),art)
+    return canvas
+
+
+def encode_opening(frame, result, lane, limit, start_y):
+    """Use the same canvas and cadence until the winning slot stops."""
+    from PIL import ImageChops
+    single = result.height == 450
+    for width, stride in ((640,2),(480,3),(360,4)):
+        scale = width / 800
+        height = round(scale * result.height)
+        inset = (height-round(450*scale))//2
+        frames, delays = [], []
+
+        def fit(im, y=0):
+            scaled = im.resize((width,round(im.height*scale)), Image.Resampling.BILINEAR)
+            if scaled.height == height:
+                return scaled
+            canvas = Image.new("RGB",(width,height))
+            canvas.paste(scaled,(0,y))
+            return canvas
+
+        def add(im, delay):
+            frames.append(im.quantize(palette=palette, dither=Image.Dither.NONE))
+            delays.append(delay)
+
+        palette = frame(0)
+        step = 1 if single and width == 640 else stride
+        for i in range(0,FRAMES-1,step):
+            add(fit(frame(i/(FRAMES-1)).convert("RGB")), min(step,FRAMES-1-i)*DELAY)
+        add(fit(result),360 if lane is not None else DELAY)
+        if lane is not None:
+            with Image.open(ASSETS / "pirate" / "drop.gif") as src:
+                atlas = Image.new("RGB",(800,result.height+450))
+                atlas.paste(result)
+                src.seek(62)
+                atlas.paste(src.convert("RGB"),(0,result.height))
+                palette = atlas.quantize(colors=256)
+                y = start_y+154*lane
+                cx,cy = width//2,round((y+72)*scale)
+                empty = result.copy()
+                empty.paste(prize_frame(),(400-PITCH//2,y))
+                stage = fit(empty)
+                black = Image.new("RGB",stage.size)
+                src.seek(34)
+                plate = fit(src.convert("RGB"),inset)
+                for j in range(1,31):
+                    t = j/30
+                    ease = t*t*(3-2*t)
+                    fade = min(1,t*1.65)
+                    pic = Image.blend(stage,black,fade*fade)
+                    if t > .58:
+                        pic = ImageChops.screen(pic,Image.blend(black,plate,(t-.58)/.42))
+                    # Lift past the edges, hover, then settle into the exact title position.
+                    if t <= .55:
+                        u = 1-(1-t/.55)**3
+                        pos = cy+(height*.46-cy)*u
+                        size = 110+123*u
+                    else:
+                        u = (t-.55)/.45
+                        u = u*u*(3-2*u)
+                        pos = height*.46+(inset+96*scale-height*.46)*u
+                        size = 233-164*u
+                    pos = round(pos)
+                    radius = round(size*scale/2)
+                    glow = Image.new("RGB",pic.size)
+                    draw = ImageDraw.Draw(glow)
+                    for r in range(radius*2,0,-2):
+                        strength = int(145*(1-r/(2*radius))**2*min(1,ease*10))
+                        draw.ellipse((cx-r,pos-r,cx+r,pos+r),fill=(strength,strength//2,0))
+                    pic = ImageChops.screen(pic,glow)
+                    stamp_coin(pic,cx,pos,2*radius)
+                    add(pic,40)
+                # The first 34 source frames only introduce the square. Join at the
+                # light sweep, retaining the native burst and all Russian titles.
+                for k in range(35,240):
+                    src.seek(k)
+                    if k < 48 or (k-48)%stride == 0:
+                        pic = fit(src.convert("RGB"),inset)
+                        if k < 37:
+                            stamp_coin(pic,cx,inset+round(96*scale),round(69*scale))
+                            pic = ImageChops.screen(pic,fit(src.convert("RGB"),inset))
+                        n = 1 if k < 48 else min(stride,240-k)
+                        add(pic,10*(round((k+n)*100/24)-round(k*100/24)))
+        out = BytesIO()
+        frames[0].save(out,"GIF",save_all=True,append_images=frames[1:],
+                       optimize=False,duration=delays,disposal=1)
+        if out.tell() <= limit:
+            return out.getvalue()
+        frames.clear()
+    return None
+
+
 def reel(case, items, won, jp, prices, limit=8_000_000):
     """Render cropped moving strips in a shared palette. The central lot is the settled result."""
     lanes = len(won)
-    W, H = 800, 114 + lanes * 154
+    W, H = 800, 450 if lanes == 1 else 600
+    start_y = 154 if lanes == 1 else 90
     base = Image.new("RGB", (W, H), INK)
     d = ImageDraw.Draw(base)
     accent = MINT
-    mark(base, "box", accent, 43, 38, 53)
-    put(d, (85, 21), "E C O T H E A    /    ОТКРЫТИЕ", 365, 13, MINT, "lm")
-    put(d, (84, 48), case, 456, 26, WHITE, "lm")
-    put(d, (774, 23), prices, 234, 17, WHITE, "rm")
-    put(d, (774, 49), f"Джекпот  {jp:g}%", 234, 16, GOLD, "rm")
-    d.line((18, 72, 782, 72), mix(BLUE, 0.28), 2)
-    put(d, (400, H - 17), "На ленте показаны возможные призы. Шансы указаны в меню кейса.", 745, 15, MUTED)
+    # Extend the case surface itself; no letterboxing before the reveal.
+    for y in range(H):
+        d.line((0,y,W,y),mix(BLUE,0.12*(1-y/H)**2))
+    if lanes == 1:
+        for x in range(-60,860,48):
+            d.line((x,0,x+72,144), mix(BLUE,0.13),1)
+            d.line((x,H-110,x+55,H),mix(BLUE,0.05),1)
+        d.rounded_rectangle((24,23,106,105),22,fill=INK,outline=mix(MINT,.43),width=2)
+        mark(base,"box",accent,65,64,62)
+        put(d,(127,42),"E C O T H E A    /    ОТКРЫТИЕ",395,15,MINT,"lm")
+        put(d,(125,79),case,410,33,WHITE,"lm")
+        put(d,(772,44),prices,230,18,WHITE,"rm")
+        put(d,(772,80),f"Джекпот  {jp:g}%",230,17,GOLD,"rm")
+        for sign in (-1,1):
+            for i in range(3):
+                x=400+sign*(35+18*i)
+                d.line([(x,330),(x-sign*7,337),(x,344)],mix(GOLD,.95-.25*i),3)
+        sparkle(d,400,337,13,GOLD)
+        put(d,(400,384),"О Т К Р Ы Т И Е    /    × 1",480,16,MINT)
+    else:
+        mark(base,"box",accent,43,38,53)
+        put(d,(85,21),"E C O T H E A    /    ОТКРЫТИЕ",365,13,MINT,"lm")
+        put(d,(84,48),case,456,26,WHITE,"lm")
+        put(d,(774,23),prices,234,17,WHITE,"rm")
+        put(d,(774,49),f"Джекпот  {jp:g}%",234,16,GOLD,"rm")
+    for y in (start_y-14,start_y+154*lanes+4):
+        d.line((18,y,782,y),mix(BLUE,.38),2)
+    put(d,(400,H-23),"На ленте показаны возможные призы. Шансы указаны в меню кейса.",745,15,MUTED)
     unique = list(dict.fromkeys(items)) or list(won)
     # Rare gold previews are single inserts, not an endless alternating jackpot.
     specials = [x for x in unique if x.color == GOLD]
@@ -288,14 +426,14 @@ def reel(case, items, won, jp, prices, limit=8_000_000):
         im = base.copy() if final else still.copy()
         draw = ImageDraw.Draw(im)
         for i, center in enumerate(centers):
-            y = 78 + 154 * i
+            y = start_y + 154 * i
             x0 = (center + 0.5) * PITCH - W / 2
             # Fast initial velocity, with a continuous coast down to zero.
             x = round(x0 - (center - 3) * PITCH * (1 - t) ** 2.65)
             strip = (strips if final else indexed_strips)[i]
             im.paste(strip.crop((x, 0, x + W, 144)), (0, y))
             c = won[i].color if final else GOLD
-            if final or t > 0.96:
+            if (final or t > 0.96) and won[i] != TOKEN:
                 draw.rounded_rectangle((326, y + 1, 474, y + 142), 11, outline=c, width=3)
             for a, sign in ((y - 3, 1), (y + 146, -1)):
                 draw.polygon([(389, a), (411, a), (400, a + 14 * sign)], GOLD)
@@ -305,31 +443,18 @@ def reel(case, items, won, jp, prices, limit=8_000_000):
 
     result = frame(1, True)
     result_draw = ImageDraw.Draw(result)
-    result_draw.rectangle((0, H - 32, W, H), INK)
+    result_draw.rectangle((0, H - (89 if lanes == 1 else 39), W, H), INK)
     put(
         result_draw,
-        (400, H - 17),
+        (400, H - (45 if lanes == 1 else 21)),
         "Р Е З У Л Ь Т А Т    /    " + (" × 3" if lanes == 3 else " × 1"),
         600,
         14,
         accent,
     )
-    for step in (1, 2, 3):
-        frames = [frame(i / (FRAMES - 1)) for i in range(0, FRAMES - 1, step)] + [frame(1)]
-        out = BytesIO()
-        frames[0].save(
-            out,
-            "GIF",
-            save_all=True,
-            append_images=frames[1:],
-            optimize=False,
-            duration=DELAY * step,
-            disposal=1,
-        )
-        if out.tell() <= limit:
-            return out.getvalue(), png(result)
-        del frames
-    return None, png(result)
+    lane = won.index(TOKEN) if TOKEN in won else None
+    gif = encode_opening(frame,result,lane,limit,start_y)
+    return gif, png(result.resize((640,round(H*.8)),Image.Resampling.LANCZOS))
 
 
 def trade_card(names, offers, ready, status):
