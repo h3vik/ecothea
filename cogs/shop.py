@@ -19,7 +19,8 @@ from parasite_system import (
 from special_items_common import PARASITE_CATALOG_ID, ensure_special_items_schema
 
 SHOP_COLOR = discord.Color.red()
-SHOP_BANNER_URL = "https://cdn.discordapp.com/attachments/1570000999060607036/1575200020700069999/image.png?ex=6b086ad6&is=6b071956&hm=f860f595fe1203a02e539ad81f0499c8908c9be5f9b5447055d9ff869601d5c7&"
+from core import pirate
+from ui.pirate import ASSETS as SHOP_ASSETS
 
 CATEGORY_ECONOMY_ID = 1415779353345658971
 CATEGORY_SPECIAL_ID = 1509622863756394696
@@ -351,8 +352,19 @@ class DeleteItemModal(discord.ui.Modal, title="Удалить предмет"):
 # =====================================================
 # КНОПКА ПОКУПКИ
 # =====================================================
+def daily_item(item_id, name, role_id):
+    return (not isinstance(item_id, str) and not role_id
+            and not _is_parasite_shop_item(item_id, name)
+            and bool(re.search(r"(?<!\w)предмет\s*:", tagged(name, role_id), re.I)))
+
+
+def token_icon(guild):
+    return next((e for e in getattr(guild, "emojis", ()) if e.name == "alatea_token"
+                 and e.animated and e.is_usable()), "🪙")
+
+
 class ItemBuyButton(discord.ui.Button):
-    def __init__(self, item_data, symbol, stock, expires_at, user_balance=0, bank_balance=0, is_beggar=False, owner_id=None):
+    def __init__(self, item_data, symbol, stock, expires_at, user_balance=0, bank_balance=0, is_beggar=False, owner_id=None, offer=None, icon="🪙"):
         item_id, name, price, role_id, add_balance, message, _, _ = item_data
 
         is_expired = bool(expires_at and time.time() > expires_at)
@@ -368,14 +380,21 @@ class ItemBuyButton(discord.ui.Button):
         else:
             can_afford = bal >= p
 
+        self.offer = offer
+        self.daily = daily_item(item_id, name, role_id)
+        self.free = bool(offer and offer.key(item_id, self.daily) not in offer.claimed and (add_balance or 0) <= 0)
+        if self.free:
+            can_afford = True
         is_disabled = is_expired or is_out_of_stock or (not can_afford)
         style = discord.ButtonStyle.secondary if is_disabled else discord.ButtonStyle.success
         btn_emoji = _normalize_button_emoji(symbol)
 
         super().__init__(
-            style=style,
-            label=f"{p:,}",
-            emoji=btn_emoji,
+            style=discord.ButtonStyle.secondary if self.free else style,
+            label="Забрать" if self.free else f"{p:,}",
+            emoji=icon if self.free else btn_emoji,
+
+
             disabled=is_disabled,
             custom_id=f"shop_buy_{item_id}_{owner_id or 'any'}_{uuid.uuid4().hex[:8]}"
         )
@@ -425,6 +444,13 @@ class ItemBuyButton(discord.ui.Button):
                 if "Нищий" in name and await specs.active(db,interaction.user.id)=="curse":
                     await db.rollback()
                     return await interaction.response.send_message("Сначала завершите испытание Проклятого.",ephemeral=True)
+                try:
+                    offer = await pirate.check_quote(db, interaction, self.offer, item_id if self.free else None, daily=self.daily)
+                except ValueError as exc:
+                    await db.rollback()
+                    return await interaction.response.send_message(str(exc), ephemeral=True)
+                if self.free:
+                    price = 0
                 stock = current[0][4]
                 async with db.execute(
                     "SELECT COALESCE(balance, 0), COALESCE(bank_balance, 0), COALESCE(parasite_earned, 0) FROM users WHERE user_id = ?",
@@ -439,12 +465,12 @@ class ItemBuyButton(discord.ui.Button):
 
                 balance, bank_balance, parasite_earned = int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
 
-                if (not is_beggar or "Нищий" in name) and balance < price:
+                if price and (not is_beggar or "Нищий" in name) and balance < price:
                     await db.execute("ROLLBACK")
                     await interaction.response.send_message(f"❌ Недостаточно средств! Нужно: **{price:,}** {self.symbol}", ephemeral=True)
                     return
 
-                if is_beggar and (balance + bank_balance + BEGGAR_MAX_DEBT) < price:
+                if price and is_beggar and (balance + bank_balance + BEGGAR_MAX_DEBT) < price:
                     await db.execute("ROLLBACK")
                     await interaction.response.send_message(
                         f"❌ Превышен лимит долга в банке (**-{BEGGAR_MAX_DEBT:,}** {self.symbol})!",
@@ -455,6 +481,9 @@ class ItemBuyButton(discord.ui.Button):
                 role = None
                 if role_id:
                     role = interaction.guild.get_role(role_id)
+                    if not role:
+                        await db.rollback()
+                        return await interaction.response.send_message("Роль больше не существует. Покупка отменена.", ephemeral=True)
                     if role and role not in interaction.user.roles:
                         try:
                             await interaction.user.add_roles(role)
@@ -506,6 +535,8 @@ class ItemBuyButton(discord.ui.Button):
                 if "Нищий" in name:
                     new_balance = max(0, balance - price + immediate)
                     new_bank = bank_balance - BEGGAR_MAX_DEBT
+                elif self.free:
+                    new_balance, new_bank = balance + immediate, bank_balance
                 elif is_beggar:
                     if balance >= price:
                         new_balance = balance - price + immediate
@@ -529,19 +560,25 @@ class ItemBuyButton(discord.ui.Button):
                     await db.execute("UPDATE shop_items SET stock = ? WHERE id = ?", (new_stock, item_id))
 
                 if not role_id and not bought_parasite:
-                    await db.execute("INSERT INTO inventory (user_id, item_id) VALUES (?, ?)", (interaction.user.id, item_id))
+                    await db.execute("INSERT INTO inventory (user_id,item_id,pirate_token) VALUES (?,?,?)",
+                                     (interaction.user.id, item_id, offer.token if self.free else None))
 
-                await advance(db, interaction.user.id, "shop_spend", price, member=interaction.user,
-                              unique={"shop_unique_buy":item_id})
+                if not self.free:
+                    await advance(db, interaction.user.id, "shop_spend", price, member=interaction.user,
+                                  unique={"shop_unique_buy":item_id})
+
                 await db.execute("COMMIT")
             except Exception:
                 await db.execute("ROLLBACK")
                 raise
 
         embed = discord.Embed(
-            title="✅ Успешная покупка!",
-            description=f"Вы приобрели **{tagged(name,role_id)}** за **{price:,}** {self.symbol}.",
-            color=discord.Color.green()
+            title="🪙 Получено по жетону" if self.free else "✅ Успешная покупка!",
+            description=(f"**{tagged(name,role_id)}** · бесплатно" if self.free else
+                         f"Вы приобрели **{tagged(name,role_id)}** за **{price:,}** {self.symbol}."),
+            color=0xFFBF32 if self.free else discord.Color.green()
+
+
         )
 
         if "Нищий" in name:
@@ -584,7 +621,9 @@ class ItemBuyButton(discord.ui.Button):
             owner_id=owner_id,
             page=getattr(self.view, "page", 0),
             per_page=getattr(self.view, "per_page", 5),
+            offer=offer,
             owned_specs=getattr(self.view, "owned_specs", ()),
+            icon=getattr(self.view, "icon", "🪙"),
         )
 
         try:
@@ -610,10 +649,14 @@ class SpecBuyButton(discord.ui.Button):
         self.key, self.shop = key, shop
         price = specs.CAT[key][1]
         owned = key in shop.owned_specs
-        super().__init__(label="Куплено" if owned else f"{price:,}",
-                         emoji=None if owned else _normalize_button_emoji(shop.symbol),
-                         style=discord.ButtonStyle.success,
-                         disabled=owned or shop.is_beggar or shop.user_balance < price)
+        self.free = bool(shop.offer and f"spec:{key}" not in shop.offer.claimed and not owned)
+        super().__init__(label="Куплено" if owned else "Забрать" if self.free else f"{price:,}",
+                         emoji=None if owned else shop.icon if self.free else _normalize_button_emoji(shop.symbol),
+                         style=discord.ButtonStyle.secondary if self.free else discord.ButtonStyle.success,
+                         disabled=owned or shop.is_beggar or (not self.free and shop.user_balance < price))
+
+
+
 
     async def callback(self, interaction):
         if not await _ensure_shop_owner(interaction, self.shop.owner_id):
@@ -632,23 +675,31 @@ class SpecBuyButton(discord.ui.Button):
             terms = "Покупка действует до вайпа. Сменить специализацию можно через 72 часа в `/items`."
         files = []
         try:
-            files.append(await preview_file(self.key, balance))
+            files.append(await preview_file(self.key, balance, self.free))
         except Exception:
             import logging
             logging.getLogger(__name__).exception("Ошибка предпросмотра %s", self.key)
             from ui.spec_menu import SHOP_DETAILS
             terms = "\n\n".join((desc, *SHOP_DETAILS[self.key], terms))
+        question = f"Купить и активировать **{name}** за **{price:,}** {self.shop.symbol}?"
+        if self.free:
+            question = (f"Бесплатно начать испытание **{name}** прямо сейчас?" if self.key == "curse"
+                        else f"Забрать **{name}** бесплатно? Включить можно позже в `/items`.")
         await interaction.edit_original_response(
-            content=f"{terms}\n\nКупить и активировать **{name}** за **{price:,}** {self.shop.symbol}?",
+            content=f"{terms}\n\n{question}",
             attachments=files,
-            view=SpecPurchaseConfirm(interaction.user.id, self.key, self.shop, interaction.message),
+            view=SpecPurchaseConfirm(interaction.user.id, self.key, self.shop, interaction.message, self.free),
         )
 
 
 class SpecPurchaseConfirm(discord.ui.View):
-    def __init__(self, uid, key, shop, message):
+    def __init__(self, uid, key, shop, message, free=False):
         super().__init__(timeout=90)
         self.uid, self.key, self.shop, self.message = uid, key, shop, message
+        self.free = free
+        self.offer = shop.offer
+        if free:
+            self.confirm.label = "Начать испытание" if key == "curse" else "Забрать бесплатно"
 
     async def interaction_check(self, interaction):
         return await _ensure_shop_owner(interaction, self.uid)
@@ -659,8 +710,10 @@ class SpecPurchaseConfirm(discord.ui.View):
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("BEGIN IMMEDIATE")
             try:
-                # The quoted full price also prevents a repeated purchase from a stale menu.
-                await specs.choose(db, interaction.user, self.key, time.time(), specs.CAT[self.key][1])
+                offer = await pirate.check_quote(db, interaction, self.offer, f"spec:{self.key}" if self.free else None)
+                await specs.choose(db, interaction.user, self.key, time.time(),
+                                   0 if self.free else specs.CAT[self.key][1], gift=self.free)
+
                 await db.commit()
             except ValueError as exc:
                 await db.rollback()
@@ -669,8 +722,10 @@ class SpecPurchaseConfirm(discord.ui.View):
             balance, bank = await specs.row(db, "SELECT balance,bank_balance FROM users WHERE user_id=?", self.uid)
             owned = {key for key, in await db.execute_fetchall("SELECT kind FROM careers WHERE uid=?", (self.uid,))}
         self.stop()
+        status = "получена бесплатно" if self.free and self.key != "curse" else "приобретена и активирована"
+        self.shop.offer = offer
         await interaction.edit_original_response(
-            content=f"✅ **{_SPEC_ICONS.get(self.key, '✨')} Специализация: {specs.CAT[self.key][0]}** приобретена и активирована. Управление в `/items`.",
+            content=f"✅ **{_SPEC_ICONS.get(self.key, '✨')} Специализация: {specs.CAT[self.key][0]}** {status}. Управление в `/items`.",
             attachments=[], view=None,
         )
         self.shop.user_balance, self.shop.bank_balance = balance, bank
@@ -688,8 +743,10 @@ class SpecPurchaseConfirm(discord.ui.View):
 
 
 class StoreView(discord.ui.LayoutView):
-    def __init__(self, items, symbol, user_balance=0, bank_balance=0, is_beggar=False, owner_id=None, page=0, per_page=5, owned_specs=()):
+    def __init__(self, items, symbol, user_balance=0, bank_balance=0, is_beggar=False, owner_id=None, page=0, per_page=5, owned_specs=(), offer=None, icon="🪙"):
         super().__init__(timeout=180)
+        self.offer = offer
+        self.icon = icon
         self.owned_specs = set(owned_specs)
         self.items = [item for item in items if not isinstance(item[0], str)]
         self.items.extend((f"spec:{key}", f"{_SPEC_ICONS.get(key, '✨')} Специализация: {data[0]}", data[1], None, 0, data[3], None, None)
@@ -711,11 +768,23 @@ class StoreView(discord.ui.LayoutView):
         self.clear_items()
 
         components = []
-        if SHOP_BANNER_URL:
-            components.append(discord.ui.MediaGallery(discord.MediaGalleryItem(media=SHOP_BANNER_URL)))
-            components.append(discord.ui.Separator(visible=True))
+        self.banner = "gold.webp" if self.offer else "shop.webp"
+        components.append(discord.ui.MediaGallery(discord.MediaGalleryItem(media=f"attachment://{self.banner}")))
+        components.append(discord.ui.Separator(visible=True))
+        if self.offer:
+            reset = "Обновление" if self.offer.day < 6 else "Конец действия"
+            header = (f"## 🛒 Магазин\n{self.icon} День **{self.offer.day+1}/7** · {reset} <t:{int(self.offer.renews)}:R>\n"
+                      "Каждый предмет бесплатен раз в сутки. Роли, услуги и специализации — один раз за жетон. "
+                      "Кнопка с ценой списывает монеты.")
+        else:
+            header = ("## 🛒 Магазин\nСпециализация меняет правила заработка в боте. Роль Discord не выдаётся. "
+                      "Активна только одна специализация. Управление в `/items`.\n"
+                      "Нажмите на цену специализации, чтобы посмотреть условия и подтвердить покупку.")
+        components.append(discord.ui.TextDisplay(header))
 
-        components.append(discord.ui.TextDisplay("## 🛒 Магазин\nСпециализация меняет правила заработка в боте. Роль Discord не выдаётся. Активна только одна специализация. Управление в `/items`.\nНажмите на цену, чтобы посмотреть условия. Покупку нужно подтвердить."))
+
+
+
         components.append(discord.ui.Separator(visible=True))
 
         start_idx = self.page * self.per_page
@@ -731,6 +800,11 @@ class StoreView(discord.ui.LayoutView):
             else:
                 lines = [f"**{tagged(name,role_id)}**", f"Цена: **{price:,}** {self.symbol}"]
 
+            if self.offer and spec_key not in self.owned_specs:
+                if self.offer.key(item_id, daily_item(item_id, name, role_id)) in self.offer.claimed:
+                    lines[1] = f"✓ Получено · повторно **{price:,}** {self.symbol}"
+                elif (add_balance or 0) <= 0:
+                    lines[1] = f"🪙 **Бесплатно** · ~~{price:,}~~ {self.symbol}"
             if stock is not None:
                 lines.append(f"📦 Осталось: **{stock}** шт.")
             if expires_at:
@@ -767,6 +841,8 @@ class StoreView(discord.ui.LayoutView):
                     user_balance=self.user_balance,
                     bank_balance=self.bank_balance,
                     is_beggar=self.is_beggar,
+                    offer=self.offer,
+                    icon=self.icon,
                     owner_id=self.owner_id
                 )
             )
@@ -775,7 +851,7 @@ class StoreView(discord.ui.LayoutView):
             if index < len(page_items) - 1:
                 components.append(discord.ui.Separator(visible=True))
 
-        container = discord.ui.Container(*components, accent_colour=SHOP_COLOR)
+        container = discord.ui.Container(*components, accent_colour=0xFFBF32 if self.offer else SHOP_COLOR)
         self.add_item(container)
 
         if self.max_pages > 1:
@@ -910,6 +986,7 @@ class Shop(commands.Cog):
             async with db.execute("SELECT id, name, price, role_id, add_balance, message, stock, expires_at FROM shop_items WHERE price > 0 ORDER BY price ASC") as cursor:
                 items = await cursor.fetchall()
             owned_specs = {key for key, in await db.execute_fetchall("SELECT kind FROM careers WHERE uid=?", (interaction.user.id,))}
+            offer = await pirate.active(db, getattr(interaction.guild, "id", None), interaction.user.id)
 
         is_beggar = _is_beggar_member(interaction.user)
         view = StoreView(
@@ -919,9 +996,12 @@ class Shop(commands.Cog):
             bank_balance=bank_balance,
             is_beggar=is_beggar,
             owner_id=interaction.user.id,
+            offer=offer,
             owned_specs=owned_specs,
+            icon=token_icon(interaction.guild) if offer else "🪙",
         )
-        await interaction.response.send_message(view=view)
+        await interaction.response.send_message(view=view, file=discord.File(SHOP_ASSETS / view.banner),
+                                                ephemeral=bool(offer))
 
     @app_commands.command(name="shop_admin", description="Управление магазином")
     @app_commands.default_permissions(administrator=True)
