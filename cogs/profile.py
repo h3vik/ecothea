@@ -14,7 +14,7 @@ from discord.ext import commands
 from core import pirate, specs
 from core.config import DB_PATH, DB_TIMEOUT
 from core.season import VIP
-from ui.profile_card import PALETTE, ART, FIELDS, TABS, draw, fmt
+from ui.profile_card import pattern_for, PALETTE, ART, FIELDS, TABS, draw, fmt
 
 PARASITE_ROLE_ID = 1575191283243425962
 
@@ -454,6 +454,7 @@ async def details(db, d, guild, uid, now, roles, beggar, achievements, curse):
             display[specs.CAT[key][0]] = icon
     d["display_icons"] = display
     d["options"] = {
+        "Паттерн": list(dict.fromkeys(["Нет", "Круги", *map(pattern_for, themes)])),
         "Фон": themes,
         "Рамка": themes,
         "Акцент": themes,
@@ -466,13 +467,17 @@ async def details(db, d, guild, uid, now, roles, beggar, achievements, curse):
     d["saved"] = record[0] if record else None
     d["style"] = preset("Пират" if token else "Классика")
     if record:
-        for key, value in json.loads(record[0]).items():
+        stored = json.loads(record[0])
+        for key, value in stored.items():
             if value in d["options"].get(key, ()):
                 d["style"][key] = value
+        if stored.get("Паттерн") not in d["options"]["Паттерн"]:
+            d["style"]["Паттерн"] = pattern_for(d["style"]["Фон"])
 
 
 def preset(name):
     return {
+        "Паттерн": pattern_for(name),
         "Фон": name,
         "Рамка": name,
         "Акцент": name,
