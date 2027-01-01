@@ -364,5 +364,8 @@ async def init_db():
         await exchange_update(db)
         from core import specs
         await specs.init(db)
+        from core import pirate
+        await pirate.init(db)
+        log.info("Таблицы пиратских жетонов проверены в %s", DB_PATH)
         await db.commit()
     log.info("База данных готова к работе.")
