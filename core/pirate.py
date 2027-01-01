@@ -1,4 +1,5 @@
 """Independent draws per eligible action. Writes use the caller's transaction."""
+import sqlite3
 import secrets
 import time
 from dataclasses import dataclass
@@ -17,10 +18,31 @@ CASES = {1: 1, 2: 2, 3: 4, 4: 8, 5: 16, 6: 10, 7: 10, 8: 10}
 
 
 async def init(db):
+    # Serialize repairs with other writers. Never commit a caller's transaction.
+    own = not db.in_transaction
+    if own:
+        await db.execute("BEGIN IMMEDIATE")
+    try:
+        await _schema(db)
+        if own:
+            await db.commit()
+    except BaseException:
+        if own:
+            await db.rollback()
+        raise
+
+
+async def _schema(db):
+    tables = {r[0] for r in await db.execute_fetchall(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('pirate_tokens','old_pirate_tokens','pirate_claims')")}
+    if "pirate_tokens" not in tables and "old_pirate_tokens" in tables:
+        await db.execute("ALTER TABLE old_pirate_tokens RENAME TO pirate_tokens")
+    saved = "pirate_claims" in tables
     legacy = any(r[1] == "unlock" for r in await db.execute_fetchall("PRAGMA table_info(pirate_tokens)"))
-    if legacy:
+    if legacy and saved:
         await db.execute("CREATE TEMP TABLE saved_claims AS SELECT token,sku FROM pirate_claims")
         await db.execute("DROP TABLE pirate_claims")
+    if legacy:
         await db.execute("ALTER TABLE pirate_tokens RENAME TO old_pirate_tokens")
     await db.execute("""CREATE TABLE IF NOT EXISTS pirate_tokens(
         id INTEGER PRIMARY KEY AUTOINCREMENT, guild INTEGER NOT NULL, season INTEGER NOT NULL,
@@ -39,7 +61,14 @@ async def init(db):
     await db.execute("""CREATE TABLE IF NOT EXISTS pirate_shifts(
         guild INTEGER NOT NULL, uid INTEGER NOT NULL, stamp REAL NOT NULL,
         PRIMARY KEY(guild,uid))""")
-    if legacy:
+    if "pirate_tokens" not in tables and "old_pirate_tokens" not in tables:
+        # Never reuse a lost token ID still referenced by purchases.
+        high = (await db.execute_fetchall("SELECT max(token) FROM pirate_claims"))[0][0] or 0
+        if any(r[1] == "pirate_token" for r in await db.execute_fetchall("PRAGMA table_info(inventory)")):
+            high = max(high, (await db.execute_fetchall("SELECT max(pirate_token) FROM inventory"))[0][0] or 0)
+        if high:
+            await db.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('pirate_tokens',?)", (high,))
+    if legacy and saved:
         await db.execute("INSERT INTO pirate_claims SELECT token,sku FROM saved_claims")
         await db.execute("DROP TABLE saved_claims")
 
@@ -95,6 +124,16 @@ class Pass:
 
 async def active(db, guild, uid, now=None):
     now = time.time() if now is None else now
+    try:
+        return await _active(db, guild, uid, now)
+    except sqlite3.OperationalError as exc:
+        if str(exc) not in ("no such table: pirate_tokens", "no such table: pirate_claims"):
+            raise
+        await init(db)
+        return await _active(db, guild, uid, now)
+
+
+async def _active(db, guild, uid, now):
     rec = await specs.row(db, """SELECT id,activated FROM pirate_tokens
         WHERE guild=? AND uid=? AND activated>? AND activated<=? ORDER BY activated DESC LIMIT 1""", guild,uid,now-DURATION,now)
     if rec:
