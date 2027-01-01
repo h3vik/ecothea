@@ -371,6 +371,8 @@ async def init_db():
             PRIMARY KEY(uid,season)) WITHOUT ROWID""")
         await db.execute("""CREATE TABLE IF NOT EXISTS profile_style(
             guild INTEGER, uid INTEGER, settings TEXT NOT NULL, PRIMARY KEY(guild,uid))""")
+        from core.profile_history import recover
+        await recover(db)
         await db.execute("CREATE INDEX IF NOT EXISTS profile_flows ON eco_flows(uid,day)")
         log.info("Таблицы пиратских жетонов проверены в %s", DB_PATH)
         await db.commit()
