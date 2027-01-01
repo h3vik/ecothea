@@ -52,10 +52,10 @@ PALETTE = {
     "Графит": ("#d5d9e3", "#15171c", "", 0, "Доступно всем"),
     "Персик": ("#ffbd91", "#251811", "income", 25000, "Заработайте 25 000 за сезон"),
     "Янтарь": ("#ffb749", "#251704", "income", 100000, "Заработайте 100 000 за сезон"),
-    "Изумруд": ("#51eca0", "#061f17", "income", 500000, "Заработайте 500 000 за сезон"),
+    "Изумруд": ("#51eca0", "#011610", "income", 500000, "Заработайте 500 000 за сезон"),
     "Платина": (
         "#e0eeff",
-        "#172334",
+        "#0b111c",
         "income",
         1000000,
         "Заработайте 1 000 000 за сезон",
@@ -63,7 +63,7 @@ PALETTE = {
     "Сирень": ("#edbaff", "#25152c", "quests", 5, "Выполните 5 квестов"),
     "Фуксия": ("#ff85ca", "#260b21", "quests", 25, "Выполните 25 квестов"),
     "Неон": ("#b6ff62", "#14210b", "quests", 100, "Выполните 100 квестов"),
-    "Рубин": ("#ff657b", "#290815", "fund", 25000, "Внесите 25 000 в фонд"),
+    "Рубин": ("#ff777e", "#10090b", "fund", 25000, "Внесите 25 000 в фонд"),
     "Бирюза": ("#49ebed", "#042124", "cases", 50, "Откройте 50 кейсов"),
     "Закат": ("#ff9179", "#27132b", "work", 100, "Отработайте 100 смен"),
 }
@@ -149,7 +149,18 @@ def laurels(color):
 
 
 # Theme, highlight at the top right, selectable header pattern.
+SPECIAL = {
+    "Платина": ("Миллионер", "Сердце 1М"),
+    "Изумруд": ("Капиталист", "Кристалл"),
+    "Рубин": ("Машина", "Крылатый рубин"),
+    "Пират": ("Пират", "Жетон"),
+}
+
 FINISHES = {
+    "Платина": ("#435675", "Лилии"),
+    "Изумруд": ("#006445", "Сферы опыта"),
+    "Рубин": ("#760713", "Диагонали"),
+    "Пират": ("#69421a", "Золотая россыпь"),
     "Классика": ("#12504f", "Пузыри"),
     "Сапфир": ("#183e81", "Огранка"),
     "Лаванда": ("#503d75", "Веточки"),
@@ -306,6 +317,90 @@ def pattern_mask(name):
     return ImageChops.multiply(mask, fade.resize(mask.size, Image.Resampling.BILINEAR))
 
 
+@lru_cache(maxsize=6)
+def ornament_sprite(col, row):
+    x, y = 512 * col, 512 * row
+    piece = asset(ART / "prestige.png").crop((x, y, x + 512, y + 512))
+    size = (350, 348, 335)[col] if row == 0 else (265, 250, 238)[col]
+    return piece.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def header_pattern(g, pattern):
+    if pattern == "Диагонали":
+        for x in range(995, 1250, 50):
+            g.polygon([(x, 86), (x + 26, 86), (x + 64, 34), (x + 38, 34)], "#ff282843")
+        for x, y in [(742, 93), (743, 316), (918, 312), (730, 227)]:
+            g.line((x, y, x + 63, y - 63), "#ff273968", 4)
+            g.line((x + 15, y, x + 55, y - 40), "#ff273944", 2)
+    elif pattern == "Сферы опыта":
+        for x, y in [
+            (749, 75),
+            (746, 284),
+            (964, 99),
+            (951, 267),
+            (1160, 306),
+            (1080, 49),
+            (741, 183),
+            (1201, 72),
+        ]:
+            if x % 3:
+                for r, a in [(24, 25), (16, 69), (10, 160), (5, 221)]:
+                    g.rounded_rectangle(
+                        (x - r, y - r, x + r, y + r), r // 2, fill=(147, 255, 54, a)
+                    )
+            else:
+                g.rectangle((x - 9, y - 2, x + 9, y + 2), "#86ffaf99")
+                g.rectangle((x - 2, y - 9, x + 2, y + 9), "#86ffaf99")
+    elif pattern == "Лилии":
+        for j in range(4):
+            for i in range(9):
+                x, y = 738 + 65 * i + j % 2 * 30, 58 + j * 79
+                if 980 < x < 1225 and 90 < y < 258:
+                    continue
+                pts = [
+                    (0, -22),
+                    (5, -7),
+                    (3, 0),
+                    (11, -6),
+                    (16, 2),
+                    (6, 2),
+                    (0, 21),
+                    (-6, 2),
+                    (-16, 2),
+                    (-11, -6),
+                    (-3, 0),
+                    (-5, -7),
+                ]
+                g.polygon(
+                    [(x + a, y + b) for a, b in pts],
+                    (204, 222, 255, 32 + 15 * ((i + j) % 3)),
+                )
+    elif pattern == "Золотая россыпь":
+        for x, y, r in [
+            (1020, 28, 44),
+            (1190, 53, 30),
+            (1230, 285, 38),
+            (1050, 320, 45),
+            (745, 48, 23),
+            (965, 290, 20),
+        ]:
+            g.ellipse((x - r, y - r, x + r, y + r), "#ffbd3538")
+        for x, y in [(719, 282), (964, 65), (1162, 301), (1000, 92)]:
+            g.polygon(
+                [
+                    (x, y - 15),
+                    (x + 3, y - 3),
+                    (x + 12, y),
+                    (x + 3, y + 3),
+                    (x, y + 15),
+                    (x - 3, y + 3),
+                    (x - 12, y),
+                    (x - 3, y - 3),
+                ],
+                "#ffdf83",
+            )
+
+
 def draw(data, avatar, tab, style, period=0, page=0):
     accent = THEMES[style["Акцент"]][0]
     bg = THEMES[style["Фон"]][1]
@@ -367,7 +462,12 @@ def draw(data, avatar, tab, style, period=0, page=0):
         out.paste(piece, box[:2], piece)
 
     pattern = style.get("Паттерн", pattern_for(style["Фон"]))
-    if pattern != "Нет":
+    if pattern in {FINISHES[t][1] for t in SPECIAL}:
+        clean = out.crop((0, 0, 970, 348)) if style["Витрина"] == "Нет" else None
+        header_pattern(g, pattern)
+        if clean is not None:
+            out.paste(clean, (0, 0))
+    elif pattern != "Нет":
         out.paste(THEMES[style["Фон"]][0], (654, 0, 1254, 348), pattern_mask(pattern))
     x, y = 195, 177
     radius = 113 if style["Рамка"] == "Пират" else 128
@@ -375,9 +475,17 @@ def draw(data, avatar, tab, style, period=0, page=0):
         x = 209
     frame = style["Рамка"]
     edge = THEMES[frame][0]
-    g.ellipse(
-        (x - radius - 7, y - radius - 7, x + radius + 7, y + radius + 7), fill=edge
-    )
+    sprite_cols = {"Платина": 0, "Изумруд": 1, "Рубин": 2}
+    if frame in sprite_cols:
+        x, y, radius = {
+            "Платина": (206, 189, 111),
+            "Изумруд": (193, 177, 113),
+            "Рубин": (188, 174, 99),
+        }[frame]
+    else:
+        g.ellipse(
+            (x - radius - 7, y - radius - 7, x + radius + 7, y + radius + 7), fill=edge
+        )
     try:
         with Image.open(io.BytesIO(avatar)) as src:
             face = ImageOps.fit(src.convert("RGB"), (radius * 2, radius * 2))
@@ -387,20 +495,39 @@ def draw(data, avatar, tab, style, period=0, page=0):
     except (OSError, ValueError):
         g.ellipse((x - radius, y - radius, x + radius, y + radius), bg)
         icon("user", x, y, 128, edge)
+    if frame in sprite_cols:
+        art = ornament_sprite(sprite_cols[frame], 0)
+        out.paste(art, (195 - art.width // 2, 177 - art.height // 2), art)
     if frame == "Пират" and trim:
         ornament((40, 20, 370, 335))
     if frame == "Бездна":
         for cx, cy in [(98, 223), (128, 262), (166, 292)]:
             icon("diamond", cx, cy, 55, edge)
     show = style["Витрина"]
-    width = 345 if show != "Нет" else 590
+    width = 326 if show != "Нет" else 590
     text(378, 79, "ECOTHEA   /   ПРОФИЛЬ", 29, width=width)
     text(375, 165, data["name"], 125, width=width)
     title = style["Титул"]
-    if title != "Нет":
+    if title == "Машина":
+        g.polygon([(380, 277), (402, 231), (701, 231), (679, 277)], "#ff2335")
+        text(540, 253, "МАШИНА", 36, "#100509", 265, "mm")
+        for j in range(8):
+            left = 384 + 38 * j
+            g.polygon(
+                [(left, 301), (left + 5, 289), (left + 39, 289), (left + 34, 301)],
+                fill="#ffe520" if data["fund"] * 8 >= (j + 1) * 250000 else None,
+                outline="#ffe520",
+            )
+    elif title != "Нет":
         title = title.upper()
         w = min(width, round(font(33, True).getlength(title)) + 60)
-        pill = Image.new("RGB", (w, 50), edge)
+        pill = Image.new(
+            "RGB",
+            (w, 50),
+            {"Миллионер": "#dce4f2", "Капиталист": "#afffd7"}.get(
+                title.capitalize(), edge
+            ),
+        )
         if frame == "Пират":
             for j in range(50):
                 ImageDraw.Draw(pill).line((0, j, w, j), (255, 241 - j, 153 - 2 * j))
@@ -440,6 +567,10 @@ def draw(data, avatar, tab, style, period=0, page=0):
             238,
             "mm",
         )
+    elif show in {SPECIAL[t][1] for t in sprite_cols}:
+        col = next(c for t, c in sprite_cols.items() if SPECIAL[t][1] == show)
+        art = ornament_sprite(col, 1)
+        out.paste(art, (848 - art.width // 2, 177 - art.height // 2), art)
     elif show != "Нет":
         icon(
             data.get("display_icons", data["badges"]).get(show, "medal"), 842, 156, 151
