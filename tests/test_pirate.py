@@ -61,6 +61,21 @@ class PirateTest(unittest.IsolatedAsyncioTestCase):
         return next(v for v in menu.walk_children()
                     if isinstance(v,shop.ItemBuyButton) and v.item_data[0]==407)
 
+    async def test_shop_repairs_missing_schema(self):
+        for table in ("pirate_claims","pirate_tokens","pirate_attempts","pirate_shifts"):
+            await self.db.execute("DROP TABLE " + table)
+        await self.db.commit()
+        await self.menu(self.i)
+        await self.preset(activate=True)
+        self.assertEqual((await pirate.active(self.db,55,1,self.now)).token,1)
+
+    async def test_orphan_claim(self):
+        await self.db.executescript("PRAGMA foreign_keys=OFF; DROP TABLE pirate_tokens; INSERT INTO pirate_claims VALUES(4,'407');")
+        self.assertIsNone(await pirate.active(self.db,55,1))
+        await self.preset()
+        await pirate.roll(self.db,self.i,"daily",self.now)
+        self.assertEqual(await pirate.pending(self.db,55,1),[(5,)])
+
     async def test_legacy(self):
         await self.db.executescript("""
             PRAGMA foreign_keys=ON;
