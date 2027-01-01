@@ -1,5 +1,6 @@
 from core import specs
 import re
+import logging
 import discord
 from core.quest_service import advance
 from discord.ext import commands
@@ -624,6 +625,7 @@ class ItemBuyButton(discord.ui.Button):
             offer=offer,
             owned_specs=getattr(self.view, "owned_specs", ()),
             icon=getattr(self.view, "icon", "🪙"),
+            banner=getattr(self.view, "banner", None),
         )
 
         try:
@@ -743,7 +745,8 @@ class SpecPurchaseConfirm(discord.ui.View):
 
 
 class StoreView(discord.ui.LayoutView):
-    def __init__(self, items, symbol, user_balance=0, bank_balance=0, is_beggar=False, owner_id=None, page=0, per_page=5, owned_specs=(), offer=None, icon="🪙"):
+    def __init__(self, items, symbol, user_balance=0, bank_balance=0, is_beggar=False, owner_id=None, page=0, per_page=5, owned_specs=(), offer=None, icon="🪙", banner=None):
+        self.banner = banner
         super().__init__(timeout=180)
         self.offer = offer
         self.icon = icon
@@ -768,9 +771,9 @@ class StoreView(discord.ui.LayoutView):
         self.clear_items()
 
         components = []
-        self.banner = "gold.webp" if self.offer else "shop.webp"
-        components.append(discord.ui.MediaGallery(discord.MediaGalleryItem(media=f"attachment://{self.banner}")))
-        components.append(discord.ui.Separator(visible=True))
+        if self.banner:
+            components.append(discord.ui.MediaGallery(discord.MediaGalleryItem(media=f"attachment://{self.banner}")))
+            components.append(discord.ui.Separator(visible=True))
         if self.offer:
             reset = "Обновление" if self.offer.day < 6 else "Конец действия"
             header = (f"## 🛒 Магазин\n{self.icon} День **{self.offer.day+1}/7** · {reset} <t:{int(self.offer.renews)}:R>\n"
@@ -989,19 +992,31 @@ class Shop(commands.Cog):
             offer = await pirate.active(db, getattr(interaction.guild, "id", None), interaction.user.id)
 
         is_beggar = _is_beggar_member(interaction.user)
-        view = StoreView(
-            items,
-            symbol,
-            user_balance=user_balance,
-            bank_balance=bank_balance,
-            is_beggar=is_beggar,
-            owner_id=interaction.user.id,
-            offer=offer,
-            owned_specs=owned_specs,
-            icon=token_icon(interaction.guild) if offer else "🪙",
-        )
-        await interaction.response.send_message(view=view, file=discord.File(SHOP_ASSETS / view.banner),
-                                                ephemeral=bool(offer))
+        attachment = None
+        for filename in (("gold.webp", "shop.webp") if offer else ("shop.webp",)):
+            try:
+                attachment = discord.File(SHOP_ASSETS / filename)
+                break
+            except OSError as exc:
+                logging.getLogger(__name__).warning("Баннер магазина недоступен: %s", exc)
+        try:
+            view = StoreView(
+                items,
+                symbol,
+                user_balance=user_balance,
+                bank_balance=bank_balance,
+                is_beggar=is_beggar,
+                owner_id=interaction.user.id,
+                offer=offer,
+                banner=attachment.filename if attachment else None,
+                owned_specs=owned_specs,
+                icon=token_icon(interaction.guild) if offer else "🪙",
+            )
+            files = {"file": attachment} if attachment else {}
+            await interaction.response.send_message(view=view, ephemeral=bool(offer), **files)
+        finally:
+            if attachment:
+                attachment.close()
 
     @app_commands.command(name="shop_admin", description="Управление магазином")
     @app_commands.default_permissions(administrator=True)
