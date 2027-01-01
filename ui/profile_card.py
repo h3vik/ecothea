@@ -75,7 +75,7 @@ THEMES = {
     "Сапфир": ("#92bcff", "#081429"),
 }
 TABS = ("Профиль", "Статистика", "Коллекция", "Оформление")
-FIELDS = ("Фон", "Рамка", "Титул", "Акцент", "Витрина")
+FIELDS = ("Фон", "Рамка", "Титул", "Акцент", "Витрина", "Паттерн")
 
 
 def days_text(n):
@@ -148,10 +148,168 @@ def laurels(color):
     return leaf.resize((260, 184), Image.Resampling.LANCZOS)
 
 
+# Theme, highlight at the top right, selectable header pattern.
+FINISHES = {
+    "Классика": ("#12504f", "Пузыри"),
+    "Сапфир": ("#183e81", "Огранка"),
+    "Лаванда": ("#503d75", "Веточки"),
+    "Коралл": ("#873736", "Чешуя"),
+    "Лёд": ("#245773", "Снежинки"),
+    "Графит": ("#393f4a", "Штрихи"),
+    "Персик": ("#81452e", "Дольки"),
+    "Янтарь": ("#885007", "Соты"),
+    "Сирень": ("#63346e", "Лепестки"),
+    "Фуксия": ("#841d57", "Искры"),
+    "Неон": ("#3a6517", "Импульс"),
+    "Бирюза": ("#07646d", "Волны"),
+    "Закат": ("#963c45", "Горизонт"),
+    "Бездна": ("#4d1463", "Орбиты"),
+}
+
+
+def pattern_for(theme):
+    return FINISHES[theme][1] if theme in FINISHES else "Круги"
+
+
+@lru_cache(maxsize=18)
+def backdrop(theme):
+    base = THEMES[theme][1]
+    if theme not in FINISHES:
+        return Image.new("RGB", (4, 4), base)
+    mask = Image.new("L", (96, 112))
+    mask.putdata(
+        [
+            round(255 * (x / 95) ** 1.65 * max(0, 1 - y / 87) ** 2)
+            for y in range(112)
+            for x in range(96)
+        ]
+    )
+    return ImageOps.colorize(mask, base, FINISHES[theme][0])
+
+
+@lru_cache(maxsize=16)
+def pattern_mask(name):
+    mask = Image.new("L", (600, 348))
+    pen = ImageDraw.Draw(mask)
+    if name == "Круги":
+        for x, y, r in [
+            (349, 6, 45),
+            (523, 7, 33),
+            (453, 75, 34),
+            (621, 102, 33),
+            (345, 314, 30),
+            (452, 296, 34),
+            (582, 295, 31),
+        ]:
+            pen.ellipse((x - r, y - r, x + r, y + r), 54)
+        return mask
+    for j in range(6):
+        for i in range(8):
+            x, y = 33 + i * 82 + (j % 2) * 41, 38 + j * 61
+            if name in ("Чешуя", "Волны", "Импульс", "Горизонт"):
+                x = i * 82
+            a = (40, 64, 46, 80, 56)[(i * 3 + j * 2) % 5]
+            r = 11 + (i * 7 + j * 11) % 13
+            if name == "Пузыри":
+                pen.ellipse((x - r, y - r, x + r, y + r), outline=a, width=3)
+                pen.ellipse((x + 22, y - 26, x + 30, y - 18), a)
+            elif name == "Огранка":
+                pen.polygon(
+                    [(x, y - r), (x + r, y), (x, y + r), (x - r, y)], outline=a, width=2
+                )
+                pen.polygon([(x, y - r), (x + r, y), (x, y + r)], a // 2)
+            elif name == "Веточки":
+                pen.line((x - 10, y + 19, x + 10, y - 19), a, 2)
+                for k in (-1, 1):
+                    pen.polygon(
+                        [(x, y), (x + k * 17, y - k * 5), (x + k * 10, y + k * 3)], a
+                    )
+            elif name == "Чешуя":
+                x += (j % 2) * 41
+                pen.arc((x - 41, y - 35, x + 41, y + 35), 0, 180, a, 3)
+                pen.arc((x - 33, y - 27, x + 33, y + 27), 0, 180, a // 2, 2)
+            elif name in ("Снежинки", "Лепестки", "Искры", "Соты"):
+                count = {"Снежинки": 6, "Лепестки": 5, "Искры": 8, "Соты": 6}[name]
+                pts = []
+                for k in range(count):
+                    angle = math.tau * k / count
+                    length = (
+                        27
+                        if name == "Соты"
+                        else (5 if name == "Искры" and k % 2 else r)
+                    )
+                    u, v = (
+                        round(length * math.cos(angle)),
+                        round(length * math.sin(angle)),
+                    )
+                    pts.append((x + u, y + v))
+                    if name == "Снежинки":
+                        pen.line((x, y, x + u, y + v), a, 3)
+                        pen.ellipse((x + u - 2, y + v - 2, x + u + 2, y + v + 2), a)
+                    if name == "Лепестки":
+                        pen.ellipse((x + u - 7, y + v - 7, x + u + 7, y + v + 7), a)
+                if name == "Искры":
+                    pen.polygon(pts, a)
+                if name == "Соты":
+                    pen.polygon(pts, outline=a, width=3)
+            elif name == "Штрихи":
+                for dx in (-10, 0, 10):
+                    pen.line((x + dx - 10, y + 16, x + dx + 10, y - 16), a, 4)
+            elif name == "Дольки":
+                pen.pieslice((x - r, y - r, x + r, y + r), 30, 170, a)
+                pen.arc((x - r - 6, y - r - 6, x + r + 6, y + r + 6), 30, 170, a, 3)
+            elif name == "Импульс":
+                pen.line(
+                    [
+                        (x, y),
+                        (x + 24, y),
+                        (x + 37, y - r),
+                        (x + 48, y + 12),
+                        (x + 58, y),
+                        (x + 82, y),
+                    ],
+                    a,
+                    3,
+                )
+            elif name == "Волны":
+                for dy in (0, 10):
+                    pen.line(
+                        [
+                            (x + k, y + dy + round(8 * math.sin(math.tau * k / 82)))
+                            for k in range(83)
+                        ],
+                        a,
+                        3,
+                    )
+            elif name == "Горизонт":
+                pen.pieslice((x - r, y - r, x + r, y + r), 180, 360, a)
+                for dy in (5, 11, 17):
+                    pen.line((x - 27 + dy, y + dy, x + 27 - dy, y + dy), a, 2)
+            elif name == "Орбиты":
+                pen.ellipse((x - 31, y - 10, x + 31, y + 10), outline=a, width=2)
+                pen.ellipse((x - 7, y - 7, x + 7, y + 7), a)
+    # Fade near the username, divider and rank text.
+    from PIL import ImageChops
+
+    fade = Image.new("L", (60, 35))
+    fade.putdata(
+        [
+            int(
+                255
+                * min(1, x / 15, (34 - y) / 6)
+                * (0.24 if 37 < x < 55 and 8 < y < 26 else 1)
+            )
+            for y in range(35)
+            for x in range(60)
+        ]
+    )
+    return ImageChops.multiply(mask, fade.resize(mask.size, Image.Resampling.BILINEAR))
+
+
 def draw(data, avatar, tab, style, period=0, page=0):
     accent = THEMES[style["Акцент"]][0]
     bg = THEMES[style["Фон"]][1]
-    out = Image.new("RGB", (1254, 1500), bg)
+    out = backdrop(style["Фон"]).resize((1254, 1500), Image.Resampling.BILINEAR)
     g = ImageDraw.Draw(out, "RGBA")
     white, muted = "#fafafa", "#dbd8df"
 
@@ -208,16 +366,9 @@ def draw(data, avatar, tab, style, period=0, page=0):
         piece = trim.crop(box)
         out.paste(piece, box[:2], piece)
 
-    for x, y, r in [
-        (1003, 6, 45),
-        (1177, 7, 33),
-        (1107, 75, 34),
-        (1275, 102, 33),
-        (999, 314, 30),
-        (1106, 296, 34),
-        (1236, 295, 31),
-    ]:
-        g.ellipse((x - r, y - r, x + r, y + r), fill=THEMES[style["Фон"]][0] + "36")
+    pattern = style.get("Паттерн", pattern_for(style["Фон"]))
+    if pattern != "Нет":
+        out.paste(THEMES[style["Фон"]][0], (654, 0, 1254, 348), pattern_mask(pattern))
     x, y = 195, 177
     radius = 113 if style["Рамка"] == "Пират" else 128
     if radius == 113:
@@ -452,10 +603,10 @@ def draw(data, avatar, tab, style, period=0, page=0):
         y = 935
     else:
         for j, label in enumerate(FIELDS):
-            cy = 514 + 76 * j
-            icon(("image", "circle", "medal", "palette", "eye")[j], 74, cy)
+            cy = 509 + 63 * j
+            icon(("image", "circle", "medal", "palette", "eye", "stack")[j], 74, cy)
             text(121, cy, label, 36, muted)
-            text(1198, cy, style[label], 36, accent, 740, "rm")
+            text(1198, cy, style.get(label, pattern), 36, accent, 740, "rm")
         y = 865
     out = out.crop((0, 0, 1254, y + 29)).convert("RGBA")
 
