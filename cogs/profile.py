@@ -14,7 +14,7 @@ from discord.ext import commands
 from core import pirate, specs
 from core.config import DB_PATH, DB_TIMEOUT
 from core.season import VIP
-from ui.profile_card import pattern_for, PALETTE, ART, FIELDS, TABS, draw, fmt
+from ui.profile_card import SPECIAL, pattern_for, PALETTE, ART, FIELDS, TABS, draw, fmt
 
 PARASITE_ROLE_ID = 1575191283243425962
 
@@ -452,14 +452,15 @@ async def details(db, d, guild, uid, now, roles, beggar, achievements, curse):
             ("luck", "risk", "curse", "clock"), ("clover", "dice-five", "moon", "clock")
         ):
             display[specs.CAT[key][0]] = icon
+    sets = [SPECIAL[t] for t in themes if t in SPECIAL]
     d["display_icons"] = display
     d["options"] = {
         "Паттерн": list(dict.fromkeys(["Нет", "Круги", *map(pattern_for, themes)])),
         "Фон": themes,
         "Рамка": themes,
         "Акцент": themes,
-        "Титул": ["Нет", *display],
-        "Витрина": ["Нет"] + (["Жетон"] if admin or token else []) + list(display),
+        "Титул": list(dict.fromkeys(["Нет", *(t for t, _ in sets), *display])),
+        "Витрина": ["Нет", *(v for _, v in sets), *display],
     }
     record = await specs.row(
         db, "SELECT settings FROM profile_style WHERE guild=? AND uid=?", guild, uid
@@ -481,8 +482,8 @@ def preset(name):
         "Фон": name,
         "Рамка": name,
         "Акцент": name,
-        "Титул": "Пират" if name == "Пират" else "Нет",
-        "Витрина": "Жетон" if name == "Пират" else "Нет",
+        "Титул": SPECIAL.get(name, ("Нет", "Нет"))[0],
+        "Витрина": SPECIAL.get(name, ("Нет", "Нет"))[1],
     }
 
 
@@ -494,6 +495,7 @@ class ProfileView(discord.ui.LayoutView):
         self.viewer, self.private = viewer, private
         self.tab = self.period = self.page = 0
         self.style = data["style"].copy()
+        self.chunk = 0
         self.field = None
         self.lock = asyncio.Lock()
 
@@ -522,6 +524,11 @@ class ProfileView(discord.ui.LayoutView):
         self.rows[row].add_item(btn)
 
     def select(self, hint, choices, key, row=0):
+        if key == "choose" and len(choices) > 25:
+            pages = (len(choices) + 23) // 24
+            start = 24 * (self.chunk % pages)
+            choices = choices[start : start + 24] + ["Другие варианты →"]
+            hint += f" · {start // 24 + 1}/{pages}"
         menu = discord.ui.Select(
             placeholder=hint,
             options=[
@@ -539,7 +546,10 @@ class ProfileView(discord.ui.LayoutView):
         )
 
         async def pick(i):
-            await self.change(i, key, menu.values[0])
+            if key == "choose" and menu.values[0] == "Другие варианты →":
+                await self.change(i, "more_styles")
+            else:
+                await self.change(i, key, menu.values[0])
 
         menu.callback = pick
         self.rows[row].add_item(menu)
@@ -604,6 +614,8 @@ class ProfileView(discord.ui.LayoutView):
             parts = ["Доступные награды можно выбрать в оформлении."]
         else:
             parts = [note or "Предпросмотр · Сохраните изменения, чтобы применить их."]
+            if self.style["Титул"] == "Машина":
+                parts.append(f"Шкала «Машина» · В фонд {fmt(d['fund'])} / 250 000")
             if d.get("locked") and self.field in ("Фон", "Акцент", "Рамка", "Пресет"):
                 parts.append(
                     "**Как открыть остальные цвета**\n" + "\n".join(d["locked"])
@@ -629,7 +641,8 @@ class ProfileView(discord.ui.LayoutView):
             await i.response.defer()
             note = ""
             if (
-                key in ("save", "reset", "field", "choose", 3) and i.user.id != self.uid
+                key in ("save", "reset", "field", "choose", "more_styles", 3)
+                and i.user.id != self.uid
             ) or i.user.id != self.viewer:
                 return
             async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
@@ -675,7 +688,10 @@ class ProfileView(discord.ui.LayoutView):
                 self.tab = key
                 self.field = None
                 self.style = self.data["style"].copy()
+            elif key == "more_styles":
+                self.chunk += 1
             elif key == "field":
+                self.chunk = 0
                 self.field = value
             elif key == "choose" and self.field:
                 options = self.data["options"]
