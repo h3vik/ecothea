@@ -155,6 +155,23 @@ class PirateTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await pirate.active(self.db,55,1,active.until-1))
         self.assertFalse(await pirate.active(self.db,55,1,active.until))
 
+    async def test_missing_shop_art(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(shop,"SHOP_ASSETS",Path(tmp)):
+            for gold in (False, True):
+                if gold:
+                    await self.preset(activate=True)
+                i = self.interaction()
+                await shop.Shop.shop.callback(shop.Shop(None),i)
+                opts = i.response.send_message.await_args.kwargs
+                self.assertNotIn("file", opts)
+                self.assertEqual(opts["ephemeral"], gold)
+                view = opts["view"]
+                view.build_ui()
+                self.assertNotIn("attachment://", str(view.to_components()))
+                self.assertEqual(self.item(view).free, gold)
+            (Path(tmp)/"shop.webp").write_bytes(b"test")
+            self.assertEqual((await self.menu(self.interaction())).banner, "shop.webp")
+
     async def test_golden_shop(self):
         old = await self.menu(self.i)
         self.assertEqual(old.banner,"shop.webp")
