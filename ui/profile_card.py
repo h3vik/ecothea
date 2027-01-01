@@ -44,7 +44,31 @@ ICONS = [
     "dice-five",
     "fire",
 ]
+# Label, colour pair, metric, threshold and unlock hint.
+PALETTE = {
+    "Лаванда": ("#c5b2ff", "#151129", "", 0, "Доступно всем"),
+    "Коралл": ("#ff9b94", "#251215", "", 0, "Доступно всем"),
+    "Лёд": ("#a2e3ff", "#081e2b", "", 0, "Доступно всем"),
+    "Графит": ("#d5d9e3", "#15171c", "", 0, "Доступно всем"),
+    "Персик": ("#ffbd91", "#251811", "income", 25000, "Заработайте 25 000 за сезон"),
+    "Янтарь": ("#ffb749", "#251704", "income", 100000, "Заработайте 100 000 за сезон"),
+    "Изумруд": ("#51eca0", "#061f17", "income", 500000, "Заработайте 500 000 за сезон"),
+    "Платина": (
+        "#e0eeff",
+        "#172334",
+        "income",
+        1000000,
+        "Заработайте 1 000 000 за сезон",
+    ),
+    "Сирень": ("#edbaff", "#25152c", "quests", 5, "Выполните 5 квестов"),
+    "Фуксия": ("#ff85ca", "#260b21", "quests", 25, "Выполните 25 квестов"),
+    "Неон": ("#b6ff62", "#14210b", "quests", 100, "Выполните 100 квестов"),
+    "Рубин": ("#ff657b", "#290815", "fund", 25000, "Внесите 25 000 в фонд"),
+    "Бирюза": ("#49ebed", "#042124", "cases", 50, "Откройте 50 кейсов"),
+    "Закат": ("#ff9179", "#27132b", "work", 100, "Отработайте 100 смен"),
+}
 THEMES = {
+    **{k: v[:2] for k, v in PALETTE.items()},
     "Классика": ("#8aeed6", "#05191f"),
     "Пират": ("#ffdb72", "#17100e"),
     "Бездна": ("#e8a4ff", "#0e0312"),
@@ -251,21 +275,31 @@ def draw(data, avatar, tab, style, period=0, page=0):
             accent,
             width - (54 if glyph else 0),
         )
-    if show == "Жетон" and data["token"]:
+    if show == "Жетон" and (data["token"] or data.get("admin_style")):
         if trim:
             ornament((650, 20, 980, 312))
         else:
             icon("compass", 842, 156, 151, edge)
-        text(842, 289, f"Жетон №{data['token']:03}", 28, "#ffdf86", 238, "mm")
+        text(
+            842,
+            289,
+            f"Жетон №{data['token']:03}" if data["token"] else "Пиратский жетон",
+            28,
+            "#ffdf86",
+            238,
+            "mm",
+        )
     elif show != "Нет":
-        icon(data["badges"].get(show, "medal"), 842, 156, 151)
+        icon(
+            data.get("display_icons", data["badges"]).get(show, "medal"), 842, 156, 151
+        )
         text(842, 289, show, 27, accent, 238, "mm")
     if trim and style["Акцент"] == "Пират":
         ornament((985, 95, 1231, 262))
     else:
-        paste(laurels(accent), 1111, 177, 260, 184)
-    text(1111, 160, "#" + str(data["rank"]), 72, width=149, anchor="mm")
-    text(1111, 212, "в рейтинге", 24, width=136, anchor="mm")
+        paste(laurels(accent), 1106, 177, 244, 173)
+    text(1106, 160, "#" + str(data["rank"]), 72, width=149, anchor="mm")
+    text(1106, 212, "в рейтинге", 24, width=136, anchor="mm")
     g.line((48, 350, 1206, 350), accent, 2)
     if tab == 0:
         money(
@@ -286,7 +320,42 @@ def draw(data, avatar, tab, style, period=0, page=0):
             470, ("Доходы", "В банке", "Итого"), (income, data["bank"], data["total"])
         )
         y = 608
-    if tab in (0, 1):
+    if tab == 0:
+        line(y)
+        text(52, y + 52, "За неделю", 35, accent, 213)
+        points = [
+            (300 + j * 146, v) for j, v in enumerate(data["graph"]) if v is not None
+        ]
+        if points:
+            low, high = min(v for _, v in points), max(v for _, v in points)
+            pts = [
+                (
+                    x,
+                    y + 40
+                    if low == high
+                    else y + 60 - round(40 * (v - low) / (high - low)),
+                )
+                for x, v in points
+            ]
+            if len(pts) > 1:
+                g.polygon(
+                    pts + [(pts[-1][0], y + 65), (pts[0][0], y + 65)], accent + "20"
+                )
+                g.line(pts, accent, 5)
+            for x, cy in pts:
+                g.ellipse((x - 5, cy - 5, x + 5, cy + 5), accent)
+        for j, day in enumerate(data["days"]):
+            text(
+                300 + j * 146,
+                y + 87,
+                day,
+                29,
+                muted if data["graph"][j] is not None else "#928e95",
+                anchor="mm",
+                bold=False,
+            )
+        y += 114
+    if tab == 1:
         line(y)
         text(52, y + 43, "Баланс за неделю", 34)
         vals = [v for v in data["graph"] if v is not None]
@@ -341,23 +410,23 @@ def draw(data, avatar, tab, style, period=0, page=0):
         ]
         for j, (ic, label, value) in enumerate(cells):
             x = 75 + 613 * (j % 2)
-            cy = y + 50 + 72 * (j // 2)
+            cy = y + 37 + 62 * (j // 2)
             icon(ic, x, cy)
             text(x + 41, cy, label, 36, muted, 260, bold=False)
             text(x + 514, cy, value, 38, width=238, anchor="rm")
-        g.line((627, y + 25, 627, y + 290), accent + "80", 2)
-        y += 318
+        g.line((627, y + 25, 627, y + 236), accent + "80", 2)
+        y += 261
         if tab == 0:
             line(y)
             text(
                 50,
-                y + 48,
+                y + 37,
                 "   ·   ".join(data["roles"] or ["Сезон " + str(data["season"])]),
                 31,
                 accent,
                 1140,
             )
-            y += 77
+            y += 73
     elif tab == 2:
         badges = list(data["badges"].items())
         text(
@@ -389,12 +458,19 @@ def draw(data, avatar, tab, style, period=0, page=0):
             text(1198, cy, style[label], 36, accent, 740, "rm")
         y = 865
     out = out.crop((0, 0, 1254, y + 29)).convert("RGBA")
-    mask = Image.new("L", out.size)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, 1253, out.height - 1), 46, 255)
-    out.putalpha(mask)
-    ImageDraw.Draw(out).rounded_rectangle(
-        (1, 1, 1252, out.height - 2), 46, outline=accent, width=4
-    )
+
+    # Inset and antialias both edges, including at Discord thumbnail size.
+    def rounded(inset):
+        w, h = out.size
+        m = Image.new("L", (w * 2, h * 2))
+        i = inset * 2
+        ImageDraw.Draw(m).rounded_rectangle(
+            (i, i, w * 2 - i - 1, h * 2 - i - 1), (64 - inset) * 2, 255
+        )
+        return m.resize(out.size, Image.Resampling.LANCZOS)
+
+    out = Image.composite(out, Image.new("RGBA", out.size, accent), rounded(18))
+    out.putalpha(rounded(12))
     buf = io.BytesIO()
     out.save(buf, "PNG", compress_level=2)
     return buf.getvalue()
