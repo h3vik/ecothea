@@ -366,6 +366,12 @@ async def init_db():
         await specs.init(db)
         from core import pirate
         await pirate.init(db)
+        await db.execute("""CREATE TABLE IF NOT EXISTS profile_counts(
+            uid INTEGER, season INTEGER, shifts INTEGER DEFAULT 0, contracts INTEGER DEFAULT 0,
+            PRIMARY KEY(uid,season)) WITHOUT ROWID""")
+        await db.execute("""CREATE TABLE IF NOT EXISTS profile_style(
+            guild INTEGER, uid INTEGER, settings TEXT NOT NULL, PRIMARY KEY(guild,uid))""")
+        await db.execute("CREATE INDEX IF NOT EXISTS profile_flows ON eco_flows(uid,day)")
         log.info("Таблицы пиратских жетонов проверены в %s", DB_PATH)
         await db.commit()
     log.info("База данных готова к работе.")

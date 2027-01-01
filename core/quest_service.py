@@ -291,6 +291,13 @@ async def ensure_quest_rows(db, user_id, now=None, member=None):
     await sync(db, user_id, member, now, review=True)
 
 
+async def count_profile(db, uid, shifts=0, contracts=0):
+    await db.execute("""INSERT INTO profile_counts VALUES(
+        ?,coalesce((SELECT revision FROM quest_resets WHERE user_id=-1),0),?,?)
+        ON CONFLICT(uid,season) DO UPDATE SET shifts=shifts+excluded.shifts,
+        contracts=contracts+excluded.contracts""", (uid,shifts,contracts))
+
+
 async def advance(
     db,
     user_id,
@@ -305,6 +312,8 @@ async def advance(
     extra=None,
     unique=None,
 ):
+    if kind == "work" and amount > 0:
+        await count_profile(db, user_id, shifts=amount)
     inc = dict(extra or {})
     seen = dict(unique or {})
     if amount > 0:
@@ -473,6 +482,7 @@ async def action(db, member, op, now):
             raise QuestError("Нет готового контракта.")
         deposit = contract.get("deposit", 0)
         coins = contract["coins"] + deposit
+        await count_profile(db, uid, contracts=1)
         del state[slot]
         text = f"Получено **{coins:,}** {COIN}."
         if deposit:
