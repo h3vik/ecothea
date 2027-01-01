@@ -1,10 +1,20 @@
-from core import specs
+import asyncio
+import io
+import json
+import logging
+import os
 import time
-import discord
-from discord.ext import commands
-from discord import app_commands
+from datetime import datetime, timedelta
+
 import aiosqlite
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from core import pirate, specs
 from core.config import DB_PATH, DB_TIMEOUT
+from core.season import VIP
+from ui.profile_card import ART, FIELDS, TABS, draw, fmt
 
 PARASITE_ROLE_ID = 1575191283243425962
 
@@ -12,103 +22,574 @@ PARASITE_ROLE_ID = 1575191283243425962
 class Profile(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self.icons = {}
+        self.icon_task = None
 
-    @app_commands.command(name="balance", description="Посмотреть эко-профиль (свой или чужой)")
-    @app_commands.describe(user="Пользователь, чей профиль вы хотите посмотреть (оставьте пустым для своего)")
-    async def balance(self, interaction: discord.Interaction, user: discord.Member = None):
+    async def cog_load(self):
+        if self.bot and os.getenv("ECOTHEA_PROFILE_ICONS", "1") != "0":
+            self.icon_task = asyncio.create_task(self.load_icons())
+
+    def cog_unload(self):
+        if self.icon_task:
+            self.icon_task.cancel()
+
+    async def load_icons(self):
+        # Application emoji belong to the bot and do not consume guild slots.
+        try:
+            existing = {
+                item.name: item for item in await self.bot.fetch_application_emojis()
+            }
+            for key, slug in zip(
+                (0, 1, 2, 3, "period"),
+                ("arrow-left", "chart-bar", "stack", "paint-brush", "calendar"),
+            ):
+                name = "eco_ph_" + slug.replace("-", "_")
+                item = existing.get(name)
+                if item is None:
+                    item = await self.bot.create_application_emoji(
+                        name=name, image=(ART / (slug + ".png")).read_bytes()
+                    )
+                self.icons[key] = item
+        except (discord.DiscordException, OSError):
+            logging.getLogger(__name__).warning(
+                "Иконки профиля недоступны, оставлены текстовые кнопки", exc_info=True
+            )
+
+    @app_commands.guild_only()
+    @app_commands.command(
+        name="balance", description="Посмотреть эко-профиль (свой или чужой)"
+    )
+    @app_commands.describe(
+        user="Пользователь, чей профиль вы хотите посмотреть (оставьте пустым для своего)"
+    )
+    async def balance(
+        self, interaction: discord.Interaction, user: discord.Member = None
+    ):
         target_user = user or interaction.user
         viewer = interaction.user
         is_admin = viewer.guild_permissions.administrator
 
+        uid = target_user.id
+        guild = interaction.guild.id
+        is_beggar_now = any(
+            "Нищий" in getattr(r, "name", "") for r in target_user.roles
+        )
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+            if uid == viewer.id:
+                await db.execute(
+                    "INSERT OR IGNORE INTO users (user_id,balance,bank_balance) VALUES (?,0,0)",
+                    (uid,),
+                )
+                await db.commit()
+            visible = await specs.row(
+                db, "SELECT is_invisible FROM users WHERE user_id=?", uid
+            )
+            private = bool(visible and visible[0])
+            if private and viewer.id != uid and not is_admin:
+                await interaction.response.send_message(
+                    "Профиль скрыт владельцем.", ephemeral=True
+                )
+                return
+            await interaction.response.defer(ephemeral=private)
             await db.execute("BEGIN IMMEDIATE")
-            await specs.progress(db,target_user.id,time.time(),{})
-            info,badge=await specs.summary(db,target_user.id,time.time())
+            await specs.progress(db, uid, time.time(), {})
             await db.commit()
-            async with db.execute("""
-                SELECT u.balance, u.bank_balance, u.donated, u.cases_opened, u.is_invisible, u.has_paid_debt, u.parasite_earned, u.has_parasite_role_ever,
-                       COALESCE((SELECT total FROM quest_history WHERE user_id=u.user_id),0)
-                       + (SELECT COUNT(*) FROM user_quests WHERE user_id=u.user_id AND is_completed=2),
-                       (SELECT currency_symbol FROM settings WHERE id = 1),
-                       (SELECT COUNT(*) + 1 FROM users
-                        WHERE (COALESCE(balance, 0) + COALESCE(bank_balance, 0)) > (COALESCE(u.balance, 0) + COALESCE(u.bank_balance, 0)))
-                FROM users u WHERE u.user_id = ?
-            """, (target_user.id,)) as cursor:
-                row = await cursor.fetchone()
-
+            await db.execute("BEGIN")
+            info, badge = await specs.summary(db, uid, time.time())
+            row = await specs.row(
+                db,
+                """SELECT u.balance,u.bank_balance,u.donated,u.cases_opened,
+                u.is_invisible,u.has_paid_debt,u.parasite_earned,u.has_parasite_role_ever,
+                coalesce((SELECT total FROM quest_history WHERE user_id=u.user_id),0)
+                    +(SELECT count(*) FROM user_quests WHERE user_id=u.user_id AND is_completed=2),
+                (SELECT count(*)+1 FROM users WHERE coalesce(balance,0)+coalesce(bank_balance,0)
+                    > coalesce(u.balance,0)+coalesce(u.bank_balance,0)),
+                daily_total,premiums,aid_done FROM users u WHERE u.user_id=?""",
+                uid,
+            )
             if not row:
-                if target_user.id == viewer.id:
-                    await db.execute("INSERT INTO users (user_id, balance, bank_balance) VALUES (?, 0, 0)", (target_user.id,))
+                await interaction.edit_original_response(
+                    content="У игрока пока нет профиля."
+                )
+                return
+            (
+                balance,
+                bank_balance,
+                donated,
+                cases_opened,
+                is_invisible,
+                has_paid_debt,
+                parasite_earned,
+                has_parasite_ever,
+                quests_completed,
+                top_place,
+                total,
+                premiums,
+                aid_done,
+            ) = [v or 0 for v in row]
+            if is_invisible and not private:
+                await interaction.edit_original_response(
+                    content="Видимость профиля изменилась."
+                )
+                return
+            protected = await db.execute_fetchall(
+                "SELECT name,role_id FROM shop_items WHERE is_protected=1"
+            )
+            has_shield = any(
+                r.id == rid or getattr(r, "name", None) == name
+                for name, rid in protected
+                for r in target_user.roles
+            )
+            achievements = []
+            for threshold, title in [
+                (500000, "💎 Легенда сервера"),
+                (250000, "🥇 Покровитель"),
+                (100000, "🥈 Меценат"),
+                (25000, "🥉 Благотворитель"),
+            ]:
+                if donated >= threshold:
+                    achievements.append(title)
+                    break
+            if total >= 30:
+                achievements.append(f"📅 Дейлики • {min(3, total // 30) * 30}")
+            if is_beggar_now and not has_paid_debt:
+                if bank_balance >= -250000:
+                    achievements.append("💼 Почти свободен")
+                elif bank_balance >= -500000:
+                    achievements.append("🪙 На полпути")
+                elif bank_balance >= -750000:
+                    achievements.append("🥺 Первые сбережения")
+            if cases_opened >= 50:
+                achievements.append("📦 Коллекционер")
+            if quests_completed >= 100:
+                achievements.append("📜 Трудяга")
+            if has_shield:
+                achievements.append("🛡️ Неприкосновенный")
+            if has_paid_debt == 1:
+                achievements.append("👑 Из грязи в князи")
+            if has_parasite_ever == 1:
+                achievements.append("🕵️ Паразит")
+
+            if badge:
+                achievements.append("🌙 Снявший проклятие")
+
+            now = datetime.now()
+            data = {
+                "name": target_user.display_name,
+                "cash": balance or 0,
+                "bank": bank_balance or 0,
+                "rank": top_place,
+                "fund": donated or 0,
+                "cases": cases_opened or 0,
+                "quests": quests_completed,
+                "parasite": parasite_earned or 0,
+                "daily": total or 0,
+            }
+            data["total"] = data["cash"] + data["bank"]
+            roles = {r.id for r in target_user.roles}
+            await details(
+                db, data, guild, uid, now, roles, is_beggar_now, achievements, badge
+            )
+        if is_beggar_now:
+            info = "**Нищий** · " + (
+                "125 за смену"
+                if aid_done or data["total"] >= 0
+                else f"До выхода в ноль {fmt(-data['total'])} · Премии {fmt(premiums or 0)} / 900 000"
+            )
+        data["info"] = info[info.find("**") :] if info and "**" in info else info
+        avatar = b""
+        if hasattr(target_user.display_avatar, "read"):
+            try:
+                avatar = await asyncio.wait_for(
+                    target_user.display_avatar.replace(size=256, format="png").read(), 5
+                )
+            except (TimeoutError, discord.HTTPException, OSError):
+                pass
+        view = ProfileView(data, avatar, guild, uid, viewer.id, private, self.icons)
+        file = await view.render()
+        await interaction.edit_original_response(attachments=[file], view=view)
+
+
+async def details(db, d, guild, uid, now, roles, beggar, achievements, curse):
+    today = now.date()
+    ts = now.timestamp()
+    rev = (await specs.row(db, "SELECT " + pirate.SEASON))[0]
+    d["season"] = rev + 1
+    d["work"], d["contracts"] = await specs.row(
+        db,
+        "SELECT shifts,contracts FROM profile_counts WHERE uid=? AND season=?",
+        uid,
+        rev,
+    ) or (0, 0)
+    flows = await db.execute_fetchall(
+        """SELECT day,source,income,spent FROM eco_flows
+        WHERE uid=? AND source NOT IN ('bank','debt')""",
+        (uid,),
+    )
+    days = [today - timedelta(days=i) for i in reversed(range(7))]
+    d["days"] = [["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][v.weekday()] for v in days]
+    net = {}
+    for day, source, inc, spent in flows:
+        net[day] = net.get(day, 0) + inc - spent
+    running = d["total"]
+    graph = []
+    for day in reversed(days):
+        graph.append(running)
+        running -= net.get(day.isoformat(), 0)
+    d["graph"] = graph[::-1]
+    d["sources"] = []
+    for start in ("", days[0].isoformat(), today.isoformat()):
+        sums = [0, 0, 0]
+        for day, src, inc, _ in flows:
+            if day >= start:
+                sums[
+                    0
+                    if src in ("work", "beggar")
+                    else 1
+                    if src in ("quest", "contract")
+                    else 2
+                ] += inc
+        income = sum(sums)
+        shares = [int(100 * n / (income or 1)) for n in sums]
+        if income:
+            shares[sums.index(max(sums))] += 100 - sum(shares)
+        d["sources"].append((income, shares))
+    series, last, daily, until, mult = await specs.row(
+        db,
+        """SELECT coalesce(series,0),last_work,last_daily,
+        donate_boost_until,donate_boost_mult FROM users WHERE user_id=?""",
+        uid,
+    ) or (0, 0, 0, 0, 0)
+    d["series"] = series or 0
+    kind = await specs.active(db, uid)
+    d["spec"] = (
+        "Нищий" if beggar else specs.CAT[kind][0] if kind in specs.CAT else "Участник"
+    )
+    d["roles"] = [
+        name
+        for flag, name in [
+            (VIP in roles, "Вип-клиент"),
+            (PARASITE_ROLE_ID in roles, "Паразит"),
+            (beggar, "Нищий"),
+        ]
+        if flag
+    ]
+    if kind and not beggar:
+        d["roles"].append(d["spec"])
+    d["roles"].append(f"Дейликов {d['daily']}")
+    spare = 0
+    if kind == "clock" and not beggar:
+        spare = (await specs.stock(db, uid, ts, last or 0))[0]
+    due = (last or 0) + (60 if beggar else 3600)
+    work = "доступно" if spare or due <= ts else f"<t:{int(due)}:R>"
+    if await specs.row(db, "SELECT 1 FROM work_choices WHERE uid=?", uid):
+        work = "завершите выбор"
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    daily = (
+        "доступно"
+        if (daily or 0) < midnight.timestamp()
+        else f"<t:{int((midnight + timedelta(days=1)).timestamp())}:R>"
+    )
+    d["timers"] = f"**/work** {work}　·　**/daily** {daily}"
+    buffs = []
+    fund = await specs.row(
+        db,
+        """SELECT coalesce((SELECT mult FROM earned_buff WHERE id=1),bonus_mult),
+        buff_until FROM server_fund WHERE id=1 AND buff_until>?""",
+        ts,
+    )
+    if fund:
+        buffs.append(f"Серверный ×{fund[0] / 100:g} до <t:{int(fund[1])}:R>")
+    if not beggar:
+        boosts = await db.execute_fetchall(
+            "SELECT mult,expires FROM case_boosts WHERE user_id=? AND expires>?",
+            (uid, ts),
+        )
+        if (until or 0) > ts:
+            boosts.append(
+                (
+                    mult
+                    or (
+                        await specs.row(
+                            db, "SELECT boost_multiplier FROM settings WHERE id=1"
+                        )
+                    )[0],
+                    until,
+                )
+            )
+        if boosts:
+            m, end = max(boosts)
+            buffs.append(f"Личный ×{m / 100:g} до <t:{int(end)}:R>")
+    d["buffs"] = " · ".join(buffs)
+    token = await specs.row(
+        db,
+        """SELECT id FROM pirate_tokens WHERE guild=? AND uid=?
+        ORDER BY activated IS NOT NULL,id LIMIT 1""",
+        guild,
+        uid,
+    )
+    d["token"] = token[0] if token else None
+    won = await specs.row(
+        db,
+        """SELECT 1 FROM season_history h WHERE user_id=? AND id=(
+        SELECT min(id) FROM season_history WHERE season_id=h.season_id) LIMIT 1""",
+        uid,
+    )
+    icons = {
+        "📅": "calendar-check",
+        "📦": "cube",
+        "📜": "scroll",
+        "🛡️": "shield",
+        "👑": "crown",
+        "🕵️": "bug",
+        "🌙": "moon",
+    }
+    badges = {
+        entry.split(" ", 1)[1]: icons.get(entry.split()[0], "medal")
+        for entry in achievements
+    }
+    if d["total"] >= 1000000:
+        badges["Миллионер"] = "trophy"
+    if kind in specs.CAT and not beggar:
+        badges[specs.CAT[kind][0]] = {
+            "luck": "clover",
+            "risk": "dice-five",
+            "curse": "moon",
+            "clock": "clock",
+        }[kind]
+    if won:
+        badges["Чемпион"] = "crown"
+    if token:
+        badges["Пират"] = "compass"
+    d["badges"] = badges
+    # Cosmetics only. No new specialization or economy multiplier.
+    themes = (
+        ["Классика", "Сапфир"]
+        + (["Пират"] if token else [])
+        + (["Бездна"] if curse else [])
+    )
+    d["options"] = {
+        "Фон": themes,
+        "Рамка": themes,
+        "Акцент": themes,
+        "Титул": ["Нет", *badges],
+        "Витрина": ["Нет"] + (["Жетон"] if token else []) + list(badges),
+    }
+    record = await specs.row(
+        db, "SELECT settings FROM profile_style WHERE guild=? AND uid=?", guild, uid
+    )
+    d["saved"] = record[0] if record else None
+    d["style"] = preset("Пират" if token else "Классика")
+    if record:
+        for key, value in json.loads(record[0]).items():
+            if value in d["options"].get(key, ()):
+                d["style"][key] = value
+
+
+def preset(name):
+    return {
+        "Фон": name,
+        "Рамка": name,
+        "Акцент": name,
+        "Титул": "Пират" if name == "Пират" else "Нет",
+        "Витрина": "Жетон" if name == "Пират" else "Нет",
+    }
+
+
+class ProfileView(discord.ui.LayoutView):
+    def __init__(self, data, avatar, guild, uid, viewer, private, icons=None):
+        self.icons = icons or {}
+        super().__init__(timeout=300)
+        self.data, self.avatar, self.guild, self.uid = data, avatar, guild, uid
+        self.viewer, self.private = viewer, private
+        self.tab = self.period = self.page = 0
+        self.style = data["style"].copy()
+        self.field = None
+        self.lock = asyncio.Lock()
+
+    async def interaction_check(self, i):
+        if i.user.id != self.viewer:
+            await i.response.send_message(
+                "Откройте свой просмотр через /balance.", ephemeral=True
+            )
+            return False
+        return True
+
+    def button(self, label, action, row=2, active=False, disabled=False):
+        btn = discord.ui.Button(
+            label=label,
+            emoji=self.icons.get(action),
+            disabled=disabled,
+            style=discord.ButtonStyle.primary
+            if active
+            else discord.ButtonStyle.secondary,
+        )
+
+        async def click(i):
+            await self.change(i, action)
+
+        btn.callback = click
+        self.rows[row].add_item(btn)
+
+    def select(self, hint, choices, key, row=0):
+        menu = discord.ui.Select(
+            placeholder=hint,
+            options=[
+                discord.SelectOption(
+                    label=v,
+                    value=v,
+                    emoji=self.icons.get(key),
+                    default=key == "period" and v == hint,
+                )
+                for v in choices
+            ],
+        )
+
+        async def pick(i):
+            await self.change(i, key, menu.values[0])
+
+        menu.callback = pick
+        self.rows[row].add_item(menu)
+
+    def build(self):
+        self.rows = [discord.ui.ActionRow() for _ in range(4)]
+        if self.tab:
+            self.button("К профилю", 0, 1)
+        if self.tab == 1:
+            self.select(PERIODS[self.period], PERIODS, "period")
+        if self.tab == 2 and len(self.data["badges"]) > 6:
+            self.button("Назад", "prev", 1, disabled=self.page == 0)
+            self.button(
+                "Далее",
+                "next",
+                1,
+                disabled=(self.page + 1) * 6 >= len(self.data["badges"]),
+            )
+        if self.tab == 3:
+            self.select("Что изменить?", ["Пресет", *FIELDS], "field")
+            if self.field:
+                opts = self.data["options"]
+                self.select(
+                    self.field,
+                    opts["Фон" if self.field == "Пресет" else self.field],
+                    "choose",
+                    3,
+                )
+            self.button("Сохранить", "save", 1, True)
+            self.button("Сбросить", "reset", 1)
+        for j in range(1, 4):
+            self.button(
+                TABS[j],
+                j,
+                2,
+                self.tab == j,
+                self.tab == j or (j == 3 and self.viewer != self.uid),
+            )
+
+    async def render(self, note=""):
+        d = self.data
+        raw = await asyncio.to_thread(
+            draw, d, self.avatar, self.tab, self.style, self.period, self.page
+        )
+        if self.tab == 0:
+            parts = [d["buffs"], d["timers"], d["info"]]
+            if "Из грязи в князи" in d["badges"]:
+                parts.append("Из грязи в князи")
+        elif self.tab == 1:
+            parts = []
+        elif self.tab == 2:
+            parts = ["Доступные награды можно выбрать в оформлении."]
+        else:
+            parts = [note or "Предпросмотр · Сохраните изменения, чтобы применить их."]
+        self.clear_items()
+        self.add_item(
+            discord.ui.MediaGallery(
+                discord.MediaGalleryItem(media="attachment://profile.png")
+            )
+        )
+        if any(parts):
+            self.add_item(discord.ui.TextDisplay("\n".join(filter(None, parts))))
+        self.build()
+        for index in (0, 3, 1, 2):
+            if self.rows[index].children:
+                self.add_item(self.rows[index])
+        return discord.File(io.BytesIO(raw), filename="profile.png")
+
+    async def change(self, i, key, value=None):
+        if self.lock.locked():
+            return await i.response.defer()
+        async with self.lock:
+            await i.response.defer()
+            note = ""
+            if (
+                key in ("save", "reset", "field", "choose", 3) and i.user.id != self.uid
+            ) or i.user.id != self.viewer:
+                return
+            async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
+                if key == "save":
+                    await db.execute("BEGIN IMMEDIATE")
+                row = await specs.row(
+                    db, "SELECT is_invisible FROM users WHERE user_id=?", self.uid
+                )
+                rev = (await specs.row(db, "SELECT " + pirate.SEASON))[0]
+                if (row and row[0] and not self.private) or rev + 1 != self.data[
+                    "season"
+                ]:
+                    self.clear_items()
+                    self.add_item(
+                        discord.ui.TextDisplay(
+                            "Профиль изменился. Откройте /balance снова."
+                        )
+                    )
+                    return await i.edit_original_response(attachments=[], view=self)
+                if key == "save":
+                    saved = json.dumps(self.style, ensure_ascii=False)
+                    cur = await db.execute(
+                        """INSERT INTO profile_style VALUES(?,?,?)
+                        ON CONFLICT(guild,uid) DO UPDATE SET settings=excluded.settings WHERE settings IS ?""",
+                        (self.guild, self.uid, saved, self.data["saved"]),
+                    )
                     await db.commit()
-                balance, bank_balance, donated, cases_opened, is_invisible, has_paid_debt, parasite_earned, has_parasite_ever, quests_completed, symbol, top_place = 0, 0, 0, 0, 0, 0, 0, 0, 0, "🪙", "???"
-            else:
-                balance, bank_balance, donated, cases_opened, is_invisible, has_paid_debt, parasite_earned, has_parasite_ever, quests_completed, symbol, top_place = row
+                    if cur.rowcount:
+                        self.data["saved"] = saved
+                        self.data["style"] = self.style.copy()
+                        note = "Оформление сохранено."
+                    else:
+                        note = "Оформление уже изменено в другом окне. Откройте /balance заново."
+            if isinstance(key, int):
+                self.tab = key
+                self.field = None
+                self.style = self.data["style"].copy()
+            elif key == "field":
+                self.field = value
+            elif key == "choose" and self.field:
+                options = self.data["options"]
+                if (
+                    value
+                    not in options["Фон" if self.field == "Пресет" else self.field]
+                ):
+                    return
+                if self.field == "Пресет":
+                    self.style = preset(value)
+                else:
+                    self.style[self.field] = value
+            elif key == "reset":
+                self.style = preset("Классика")
+            elif key == "period":
+                self.period = PERIODS.index(value)
+            elif key in ("prev", "next"):
+                self.page = max(
+                    0,
+                    min(
+                        (len(self.data["badges"]) - 1) // 6,
+                        self.page + (1 if key == "next" else -1),
+                    ),
+                )
+            file = await self.render(note)
+            await i.edit_original_response(attachments=[file], view=self)
 
-            is_beggar_now = any("Нищий" in role.name for role in target_user.roles)
-            total,premiums,aid_done = (await db.execute_fetchall("SELECT daily_total,premiums,aid_done FROM users WHERE user_id=?", (target_user.id,)) or [(0,0,0)])[0]
-        has_shield = False
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            async with db.execute("SELECT name FROM shop_items WHERE is_protected = 1") as cursor:
-                protected_roles = await cursor.fetchall()
-        for p_role in protected_roles:
-            if discord.utils.get(target_user.roles, name=p_role[0]):
-                has_shield = True
-                break
 
-        achievements = []
-        for threshold,title in [(500000,"💎 Легенда сервера"),(250000,"🥇 Покровитель"),(100000,"🥈 Меценат"),(25000,"🥉 Благотворитель")]:
-            if donated>=threshold:
-                achievements.append(title)
-                break
-        if total>=30: achievements.append(f"📅 Дейлики • {min(3,total//30)*30}")
-        if is_beggar_now and not has_paid_debt:
-            if bank_balance>=-250000: achievements.append("💼 Почти свободен")
-            elif bank_balance>=-500000: achievements.append("🪙 На полпути")
-            elif bank_balance>=-750000: achievements.append("🥺 Первые сбережения")
-        if cases_opened >= 50:
-            achievements.append("📦 Коллекционер")
-        if quests_completed >= 100:
-            achievements.append("📜 Трудяга")
-        if has_shield:
-            achievements.append("🛡️ Неприкосновенный")
-        if has_paid_debt == 1:
-            achievements.append("👑 Из грязи в князи")
-        if has_parasite_ever == 1:
-            achievements.append("🕵️ Паразит")
-
-        if badge:achievements.append("🌙 Снявший проклятие")
-        ach_text = " | ".join(achievements) if achievements else "*Пока нет достижений*"
-
-        hidden = bool(is_invisible and viewer.id!=target_user.id and not is_admin)
-        embed=discord.Embed(color=0x40BDA4)
-        embed.set_author(name=f"{target_user.display_name}  •  Профиль",icon_url=target_user.display_avatar.url)
-        def fmt(n):return f"{n:,}".replace(","," ")
-        amount=balance+bank_balance
-        embed.description="👻 Финансы скрыты" if hidden else (
-            f"## {fmt(amount)} {symbol}  ·  #{top_place}\n"
-            f"Кошелёк **{fmt(balance)}**   •   Банк **{fmt(bank_balance)}**\n"
-            f"Вклад в фонд **{fmt(donated)}** {symbol}\n")
-        if is_beggar_now and not hidden:
-            embed.description+="\n🥺 **Нищий** · "+("125 за смену" if aid_done or amount>=0 else f"До выхода в ноль {fmt(-amount)}")
-        elif info and not hidden:
-            embed.description+="\n"+info
-        embed.description+=f"\n\n📦 Кейсов **{cases_opened}**   •   📜 Квестов **{quests_completed}**   •   📅 Дейликов **{total}**"
-        if target_user.id==viewer.id:embed.set_footer(text="Специализации и улучшения • /items")
-        has_parasite_role = any(r.id == PARASITE_ROLE_ID for r in target_user.roles)
-        if not hidden and (has_parasite_ever == 1 or has_parasite_role or parasite_earned > 0):
-            embed.description += f"\n🕵️ **Паразитизм**\n┗ Общий доход: **{parasite_earned:,}** {symbol}\n"
-
-        if not hidden:embed.description += f"\n🏆 **Достижения**\n> {ach_text}"
-
-        if is_beggar_now and not aid_done and balance + bank_balance < 0 and (target_user.id==interaction.user.id or not is_invisible):
-            embed.description += f"\n🥺 Премии за сезон **{premiums:,} / 900 000**"
-        if badge:embed.colour=0xC798FF
-        elif has_paid_debt: embed.colour=0xE2B650
-        embed.set_thumbnail(url=target_user.display_avatar.url)
-
-        is_ephemeral = bool(is_invisible and (viewer.id == target_user.id or is_admin))
-
-        await interaction.response.send_message(embed=embed, ephemeral=is_ephemeral)
+PERIODS = ("За сезон", "За 7 дней", "Сегодня")
 
 
 async def setup(bot):

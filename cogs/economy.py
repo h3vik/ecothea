@@ -1,3 +1,5 @@
+from core import pirate
+from ui.pirate import announce
 from core import specs
 from core.quest_service import advance
 from core.season import VIP, COIN, event, bonus, EVENTS
@@ -888,6 +890,7 @@ class Economy(commands.Cog):
                 earn=reward,
                 now=datetime.fromtimestamp(now),
             )
+            token = first_today and await pirate.roll(db, interaction, "daily", now)
             await db.commit()
             async with db.execute(
                 "SELECT balance FROM users WHERE user_id = ?", (interaction.user.id,)
@@ -911,6 +914,8 @@ class Economy(commands.Cog):
             embed.set_footer(text="Кулдаун отключен. Повторный дейлик не увеличивает серию.")
 
         await interaction.response.send_message(embed=embed, ephemeral=(is_inv == 1))
+        if token:
+            await announce(interaction, private=bool(is_inv))
 
         if is_quest_done:
             quest_embed = discord.Embed(
@@ -1007,6 +1012,7 @@ class Economy(commands.Cog):
                     FROM users LEFT JOIN eco_day ON user_id=uid AND day=date('now','localtime') WHERE user_id=?""",
                     interaction.user.id,
                 )
+                token = await pirate.roll(db, interaction, "work", now)
                 await db.commit()
 
             if is_golden_beggar:
@@ -1046,6 +1052,8 @@ class Economy(commands.Cog):
             if footer_parts:
                 embed.set_footer(text=" ".join(footer_parts))
             await interaction.response.send_message(embed=embed, ephemeral=(is_inv == 1))
+            if token:
+                await announce(interaction, private=bool(is_inv))
             if is_quest_done:
                 quest_embed = discord.Embed(
                     title="🎉 Квест выполнен!",
@@ -1090,6 +1098,7 @@ class Economy(commands.Cog):
                 balance, notify = await pay_shift(
                     db, uid, interaction.user, reward, multiplier, kind == "gold"
                 )
+            token = await pirate.roll(db, interaction, "work", now)
             await db.commit()
         if kind == "story":
             story = random.choice(STORIES)
@@ -1108,6 +1117,8 @@ class Economy(commands.Cog):
                 await interaction.response.send_message(embed=embed, view=view, ephemeral=bool(is_inv))
             except discord.HTTPException:
                 await view.finish(False)
+            if token:
+                await announce(interaction, private=bool(is_inv))
             return
         title, color = {
             "fail": ("💼 Неудачная смена", 0xC95A60),
@@ -1129,6 +1140,8 @@ class Economy(commands.Cog):
         await interaction.response.send_message(
             embed=shift_card(title, color, desc+(f"\nЗапас смен {spare}" if k=="clock" else ""), stamp, notify, is_admin), ephemeral=bool(is_inv)
         )
+        if token:
+            await announce(interaction, private=bool(is_inv))
 
     @app_commands.command(name="event", description="Какой бонус действует сегодня?")
     async def daily_event(self, interaction: discord.Interaction):
@@ -1427,6 +1440,8 @@ class Economy(commands.Cog):
             )
             await interaction.followup.send(embed=quest_embed, ephemeral=True)
 
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
     @app_commands.command(name="reset_donate_cd", description="Сбросить кулдаун пожертвований (/donate)")
     @app_commands.describe(member="Игрок, которому нужно сбросить КД доната (по умолчанию - вы)")
     async def reset_donate_cd(self, interaction: discord.Interaction, member: discord.Member | None = None):
