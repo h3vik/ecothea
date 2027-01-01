@@ -40,8 +40,34 @@ class Profile(commands.Cog):
                 item.name: item for item in await self.bot.fetch_application_emojis()
             }
             for key, slug in zip(
-                (0, 1, 2, 3, "period"),
-                ("arrow-left", "chart-bar", "stack", "paint-brush", "calendar"),
+                (
+                    0,
+                    1,
+                    2,
+                    3,
+                    "period",
+                    "ready",
+                    "buff",
+                    "luck",
+                    "clock",
+                    "curse",
+                    "risk",
+                    "beggar",
+                ),
+                (
+                    "arrow-left",
+                    "chart-bar",
+                    "stack",
+                    "paint-brush",
+                    "calendar",
+                    "check-circle",
+                    "lightning",
+                    "clover",
+                    "clock",
+                    "moon",
+                    "dice-five",
+                    "briefcase",
+                ),
             ):
                 name = "eco_ph_" + slug.replace("-", "_")
                 item = existing.get(name)
@@ -221,6 +247,10 @@ async def details(db, d, guild, uid, now, roles, beggar, achievements, curse):
         uid,
         rev,
     ) or (0, 0)
+    history = await specs.row(
+        db, "SELECT extra FROM profile_daily_history WHERE uid=? AND season=?", uid, rev
+    )
+    d["daily"] += history[0] if history else 0
     flows = await db.execute_fetchall(
         """SELECT day,source,income,spent FROM eco_flows
         WHERE uid=? AND source NOT IN ('bank','debt')""",
@@ -236,7 +266,13 @@ async def details(db, d, guild, uid, now, roles, beggar, achievements, curse):
     for day in reversed(days):
         graph.append(running)
         running -= net.get(day.isoformat(), 0)
-    d["graph"] = graph[::-1]
+    first = (await specs.row(db, "SELECT min(day) FROM eco_flows"))[
+        0
+    ] or today.isoformat()
+    d["graph"] = [
+        v if day.isoformat() >= first or day == today else None
+        for day, v in zip(days, reversed(graph))
+    ]
     d["sources"] = []
     for start in ("", days[0].isoformat(), today.isoformat()):
         sums = [0, 0, 0]
@@ -262,6 +298,7 @@ async def details(db, d, guild, uid, now, roles, beggar, achievements, curse):
     ) or (0, 0, 0, 0, 0)
     d["series"] = series or 0
     kind = await specs.active(db, uid)
+    d["kind"] = "beggar" if beggar else kind
     d["spec"] = (
         "Нищий" if beggar else specs.CAT[kind][0] if kind in specs.CAT else "Участник"
     )
@@ -290,7 +327,7 @@ async def details(db, d, guild, uid, now, roles, beggar, achievements, curse):
         if (daily or 0) < midnight.timestamp()
         else f"<t:{int((midnight + timedelta(days=1)).timestamp())}:R>"
     )
-    d["timers"] = f"**/work** {work}　·　**/daily** {daily}"
+    d["availability"] = (work, daily)
     buffs = []
     fund = await specs.row(
         db,
@@ -492,9 +529,19 @@ class ProfileView(discord.ui.LayoutView):
             draw, d, self.avatar, self.tab, self.style, self.period, self.page
         )
         if self.tab == 0:
-            parts = [d["buffs"], d["timers"], d["info"]]
-            if "Из грязи в князи" in d["badges"]:
-                parts.append("Из грязи в князи")
+
+            def mark(key):
+                return f"{self.icons[key]} " if key in self.icons else ""
+
+            timers = "　·　".join(
+                f"{mark('ready') if status == 'доступно' else ''}**/{cmd}** {status}"
+                for cmd, status in zip(("work", "daily"), d["availability"])
+            )
+            parts = [
+                mark("buff") + d["buffs"] if d["buffs"] else "",
+                timers,
+                mark(d["kind"]) + d["info"] if d["info"] else "",
+            ]
         elif self.tab == 1:
             parts = []
         elif self.tab == 2:
