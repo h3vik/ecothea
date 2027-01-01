@@ -14,7 +14,7 @@ from discord.ext import commands
 from core import pirate, specs
 from core.config import DB_PATH, DB_TIMEOUT
 from core.season import VIP
-from ui.profile_card import ART, FIELDS, TABS, draw, fmt
+from ui.profile_card import PALETTE, ART, FIELDS, TABS, draw, fmt
 
 PARASITE_ROLE_ID = 1575191283243425962
 
@@ -213,6 +213,13 @@ class Profile(commands.Cog):
             }
             data["total"] = data["cash"] + data["bank"]
             roles = {r.id for r in target_user.roles}
+            data["admin_style"] = bool(
+                getattr(
+                    getattr(target_user, "guild_permissions", None),
+                    "administrator",
+                    False,
+                )
+            )
             await details(
                 db, data, guild, uid, now, roles, is_beggar_now, achievements, badge
             )
@@ -400,17 +407,58 @@ async def details(db, d, guild, uid, now, roles, beggar, achievements, curse):
         badges["Пират"] = "compass"
     d["badges"] = badges
     # Cosmetics only. No new specialization or economy multiplier.
-    themes = (
-        ["Классика", "Сапфир"]
-        + (["Пират"] if token else [])
-        + (["Бездна"] if curse else [])
-    )
+    admin = d.get("admin_style", False)
+    themes = ["Классика", "Сапфир"]
+    metrics = {**d, "income": d["sources"][0][0]}
+    locked = []
+    for name, (_, _, metric, goal, hint) in PALETTE.items():
+        if admin or not metric or metrics[metric] >= goal:
+            themes.append(name)
+        else:
+            locked.append(f"{name} · {hint.lower()}")
+    d["locked"] = locked
+    if admin or token:
+        themes.append("Пират")
+    if admin or curse:
+        themes.append("Бездна")
+    display = badges.copy()
+    if admin:
+        for name in (
+            "Легенда сервера",
+            "Покровитель",
+            "Меценат",
+            "Благотворитель",
+            "Почти свободен",
+            "На полпути",
+            "Первые сбережения",
+        ):
+            display.setdefault(name, "medal")
+        for n in (30, 60, 90):
+            display[f"Дейлики • {n}"] = "calendar-check"
+        display.update(
+            {
+                "Коллекционер": "cube",
+                "Трудяга": "scroll",
+                "Неприкосновенный": "shield",
+                "Из грязи в князи": "crown",
+                "Паразит": "bug",
+                "Снявший проклятие": "moon",
+                "Миллионер": "trophy",
+                "Чемпион": "crown",
+                "Пират": "compass",
+            }
+        )
+        for key, icon in zip(
+            ("luck", "risk", "curse", "clock"), ("clover", "dice-five", "moon", "clock")
+        ):
+            display[specs.CAT[key][0]] = icon
+    d["display_icons"] = display
     d["options"] = {
         "Фон": themes,
         "Рамка": themes,
         "Акцент": themes,
-        "Титул": ["Нет", *badges],
-        "Витрина": ["Нет"] + (["Жетон"] if token else []) + list(badges),
+        "Титул": ["Нет", *display],
+        "Витрина": ["Нет"] + (["Жетон"] if admin or token else []) + list(display),
     }
     record = await specs.row(
         db, "SELECT settings FROM profile_style WHERE guild=? AND uid=?", guild, uid
@@ -474,6 +522,9 @@ class ProfileView(discord.ui.LayoutView):
             options=[
                 discord.SelectOption(
                     label=v,
+                    description=PALETTE[v][-1]
+                    if key == "choose" and v in PALETTE
+                    else None,
                     value=v,
                     emoji=self.icons.get(key),
                     default=key == "period" and v == hint,
@@ -548,6 +599,10 @@ class ProfileView(discord.ui.LayoutView):
             parts = ["Доступные награды можно выбрать в оформлении."]
         else:
             parts = [note or "Предпросмотр · Сохраните изменения, чтобы применить их."]
+            if d.get("locked") and self.field in ("Фон", "Акцент", "Рамка", "Пресет"):
+                parts.append(
+                    "**Как открыть остальные цвета**\n" + "\n".join(d["locked"])
+                )
         self.clear_items()
         self.add_item(
             discord.ui.MediaGallery(
@@ -590,6 +645,14 @@ class ProfileView(discord.ui.LayoutView):
                     )
                     return await i.edit_original_response(attachments=[], view=self)
                 if key == "save":
+                    if (
+                        self.data.get("admin_style")
+                        and not i.user.guild_permissions.administrator
+                    ):
+                        return await i.followup.send(
+                            "Права изменились. Откройте /balance заново.",
+                            ephemeral=True,
+                        )
                     saved = json.dumps(self.style, ensure_ascii=False)
                     cur = await db.execute(
                         """INSERT INTO profile_style VALUES(?,?,?)
