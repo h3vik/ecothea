@@ -86,7 +86,8 @@ class EcotheaBot(commands.Bot):
             "cogs.coinflip",
             "cogs.special_items",
             "cogs.special_items_admin",
-            "cogs.yearly_stats"  # Статистика Ecothea Wrapped
+            "cogs.yearly_stats",  # Статистика Ecothea Wrapped
+            "cogs.tribune"  # Голосовая трибуна
         ]
         
         failed_cogs = []
@@ -112,10 +113,29 @@ class EcotheaBot(commands.Bot):
             1268643259844919326,  # Алатея
         ]
         
+        # Guild sync removes obsolete guild commands. Reconcile only the two
+        # named global slash commands, leaving other integrations untouched.
+        self.tree.remove_command("ping")
+        try:
+            for cmd in await self.tree.fetch_commands():
+                if cmd.type != discord.AppCommandType.chat_input:
+                    continue
+                if cmd.name == "ping":
+                    await cmd.delete()
+                elif cmd.name == "reset_donate_cd" and (
+                    cmd.default_member_permissions != discord.Permissions(administrator=True)
+                    or cmd.dm_permission
+                ):
+                    await cmd.edit(default_member_permissions=discord.Permissions(administrator=True),
+                                   dm_permission=False)
+        except discord.HTTPException:
+            log.exception("Не удалось обновить глобальные команды")
+
         print("Отправляю команды на синхронизацию в фон...")
         for guild_id in GUILD_IDS:
             guild = discord.Object(id=guild_id)
             self.tree.copy_global_to(guild=guild)
+            self.tree.remove_command("ping", guild=guild)
             try:
                 await self.tree.sync(guild=guild)
                 print(f"  [+] Команды синхронизированы для сервера {guild_id}")
