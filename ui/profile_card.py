@@ -89,6 +89,41 @@ def asset(path):
         return src.convert("RGBA")
 
 
+@lru_cache(8)
+def laurels(color):
+    # Draw smooth, curved leaves at 4x resolution.
+    leaf = Image.new("RGBA", (1040, 736))
+    pen = ImageDraw.Draw(leaf)
+    for sign in (-1, 1):
+
+        def point(a, r=0, sign=sign):
+            return (
+                520 + sign * 4 * (102 + r) * math.cos(a),
+                368 + 4 * (80 + r) * math.sin(a),
+            )
+
+        pen.line([point(-1.04 + j * 0.02) for j in range(111)], fill=color, width=5)
+        for j in range(9):
+            a = 1 - j * 0.238
+            x, y = point(a)
+            for lean in (-0.6, 0.6):
+                theta = a + lean
+                pts = []
+                for side in (-1, 1):
+                    for step in range(17):
+                        t = step / 16 if side == 1 else 1 - step / 16
+                        u = 90 * t
+                        v = side * 17 * math.sin(math.pi * t) + 9 * t * t
+                        pts.append(
+                            (
+                                x + sign * (math.sin(theta) * u + math.cos(theta) * v),
+                                y - math.cos(theta) * u + math.sin(theta) * v,
+                            )
+                        )
+                pen.polygon(pts, color)
+    return leaf.resize((260, 184), Image.Resampling.LANCZOS)
+
+
 def draw(data, avatar, tab, style, period=0, page=0):
     accent = THEMES[style["Акцент"]][0]
     bg = THEMES[style["Фон"]][1]
@@ -159,18 +194,23 @@ def draw(data, avatar, tab, style, period=0, page=0):
         (1236, 295, 31),
     ]:
         g.ellipse((x - r, y - r, x + r, y + r), fill=THEMES[style["Фон"]][0] + "36")
-    x, y = 209, 177
+    x, y = 195, 177
+    radius = 113 if style["Рамка"] == "Пират" else 128
+    if radius == 113:
+        x = 209
     frame = style["Рамка"]
     edge = THEMES[frame][0]
-    g.ellipse((89, 57, 329, 297), fill=edge)
+    g.ellipse(
+        (x - radius - 7, y - radius - 7, x + radius + 7, y + radius + 7), fill=edge
+    )
     try:
         with Image.open(io.BytesIO(avatar)) as src:
-            face = ImageOps.fit(src.convert("RGB"), (226, 226))
+            face = ImageOps.fit(src.convert("RGB"), (radius * 2, radius * 2))
         mask = Image.new("L", face.size)
-        ImageDraw.Draw(mask).ellipse((0, 0, 225, 225), 255)
-        out.paste(face, (x - 113, y - 113), mask)
+        ImageDraw.Draw(mask).ellipse((0, 0, radius * 2 - 1, radius * 2 - 1), 255)
+        out.paste(face, (x - radius, y - radius), mask)
     except (OSError, ValueError):
-        g.ellipse((96, 64, 322, 290), bg)
+        g.ellipse((x - radius, y - radius, x + radius, y + radius), bg)
         icon("user", x, y, 128, edge)
     if frame == "Пират" and trim:
         ornament((40, 20, 370, 335))
@@ -180,7 +220,7 @@ def draw(data, avatar, tab, style, period=0, page=0):
     show = style["Витрина"]
     width = 345 if show != "Нет" else 590
     text(378, 79, "ECOTHEA   /   ПРОФИЛЬ", 29, width=width)
-    text(375, 165, data["name"], 113, width=width)
+    text(375, 165, data["name"], 125, width=width)
     title = style["Титул"]
     if title != "Нет":
         title = title.upper()
@@ -194,7 +234,23 @@ def draw(data, avatar, tab, style, period=0, page=0):
         out.paste(pill, (379, 235), m)
         text(379 + w // 2, 260, title, 33, "#19131b", w - 22, "mm")
     else:
-        text(378, 256, data["spec"], 36, accent, width)
+        glyph = {
+            "luck": "clover",
+            "risk": "dice-five",
+            "curse": "moon",
+            "clock": "clock",
+            "beggar": "briefcase",
+        }.get(data.get("kind"))
+        if glyph:
+            icon(glyph, 399, 256, 47)
+        text(
+            432 if glyph else 378,
+            256,
+            data["spec"],
+            38,
+            accent,
+            width - (54 if glyph else 0),
+        )
     if show == "Жетон" and data["token"]:
         if trim:
             ornament((650, 20, 980, 312))
@@ -204,25 +260,10 @@ def draw(data, avatar, tab, style, period=0, page=0):
     elif show != "Нет":
         icon(data["badges"].get(show, "medal"), 842, 156, 151)
         text(842, 289, show, 27, accent, 238, "mm")
-    if style["Акцент"] == "Пират" and trim:
+    if trim and style["Акцент"] == "Пират":
         ornament((985, 95, 1231, 262))
     else:
-        for sign in (-1, 1):
-            for j in range(10):
-                a = (j - 4.5) * 0.215
-                cx, cy = 1111 + sign * 116 * math.cos(a), 177 + 106 * math.sin(a)
-                for lean in (-0.58, 0.58):
-                    theta = a + lean
-
-                    def leaf(u, v, cx=cx, cy=cy, sign=sign, theta=theta):
-                        return (
-                            cx + sign * (math.sin(theta) * u + math.cos(theta) * v),
-                            cy - math.cos(theta) * u + math.sin(theta) * v,
-                        )
-
-                    g.polygon(
-                        [leaf(0, 0), leaf(12, 5), leaf(23, 0), leaf(11, -5)], accent
-                    )
+        paste(laurels(accent), 1111, 177, 260, 184)
     text(1111, 160, "#" + str(data["rank"]), 72, width=149, anchor="mm")
     text(1111, 212, "в рейтинге", 24, width=136, anchor="mm")
     g.line((48, 350, 1206, 350), accent, 2)
@@ -244,24 +285,42 @@ def draw(data, avatar, tab, style, period=0, page=0):
         money(
             470, ("Доходы", "В банке", "Итого"), (income, data["bank"], data["total"])
         )
-        line(608)
-        text(52, 654, "Баланс за неделю", 34)
-        vals = data["graph"]
-        low, high = min(vals), max(vals)
+        y = 608
+    if tab in (0, 1):
+        line(y)
+        text(52, y + 43, "Баланс за неделю", 34)
+        vals = [v for v in data["graph"] if v is not None]
+        lo, hi = min(vals), max(vals)
         pts = [
             (
                 76 + j * 183,
-                718 if high == low else 749 - round(64 * (v - low) / (high - low)),
+                y + 110 if lo == hi else y + 141 - round(64 * (v - lo) / (hi - lo)),
             )
-            for j, v in enumerate(vals)
+            for j, v in enumerate(data["graph"])
+            if v is not None
         ]
-        for py in (698, 724, 750):
-            g.line((52, py, 1200, py), accent + "33", 2)
-        g.polygon(pts + [(1174, 761), (76, 761)], accent + "19")
-        g.line(pts, accent, 5)
+        for offset in (90, 116, 142):
+            g.line((52, y + offset, 1200, y + offset), accent + "33", 2)
+        if len(pts) > 1:
+            g.polygon(
+                pts + [(pts[-1][0], y + 153), (pts[0][0], y + 153)], accent + "19"
+            )
+            g.line(pts, accent, 5)
+        for x, cy in pts:
+            g.ellipse((x - 5, cy - 5, x + 5, cy + 5), accent)
         for j, day in enumerate(data["days"]):
-            text(72 + j * 185, 784, day, 28, muted, anchor="mm", bold=False)
-        line(828)
+            text(
+                72 + j * 185,
+                y + 176,
+                day,
+                28,
+                muted if data["graph"][j] is not None else "#847e80",
+                anchor="mm",
+                bold=False,
+            )
+        y += 220
+    if tab == 1:
+        line(y)
         for j, (ic, label) in enumerate(
             zip(("briefcase", "checks", "coins"), ("Работа", "Квесты", "Другое"))
         ):
@@ -284,7 +343,7 @@ def draw(data, avatar, tab, style, period=0, page=0):
             x = 75 + 613 * (j % 2)
             cy = y + 50 + 72 * (j // 2)
             icon(ic, x, cy)
-            text(x + 41, cy, label, 34, muted, 260, bold=False)
+            text(x + 41, cy, label, 36, muted, 260, bold=False)
             text(x + 514, cy, value, 38, width=238, anchor="rm")
         g.line((627, y + 25, 627, y + 290), accent + "80", 2)
         y += 318
@@ -326,7 +385,7 @@ def draw(data, avatar, tab, style, period=0, page=0):
         for j, label in enumerate(FIELDS):
             cy = 514 + 76 * j
             icon(("image", "circle", "medal", "palette", "eye")[j], 74, cy)
-            text(121, cy, label, 34, muted)
+            text(121, cy, label, 36, muted)
             text(1198, cy, style[label], 36, accent, 740, "rm")
         y = 865
     out = out.crop((0, 0, 1254, y + 29)).convert("RGBA")
