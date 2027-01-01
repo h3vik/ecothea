@@ -488,6 +488,46 @@ class EconomyTest(unittest.IsolatedAsyncioTestCase):
             data = await items._load_user_items(1)
             self.assertEqual(data[0]["l5_mode"], "five_chat")
 
+    async def test_profile_navigation(self):
+        await self.db.execute("UPDATE users SET balance=600, bank_balance=400")
+        await self.db.commit()
+        self.m.display_name="Длинное имя игрока"*3
+        i=self.interaction()
+        cog=profile.Profile(None)
+        await cog.balance.callback(cog,i)
+        v=i.edit_original_response.await_args.kwargs["view"]
+        self.assertEqual(v.data["sources"][0][0],0)
+        self.assertEqual(v.data["total"],1000)
+        self.assertEqual(v.data["bank"],400)
+        for act,val in [(1,None),("period","Сегодня"),(2,None),(3,None),("field","Фон"),
+                        ("choose","Сапфир"),("save",None),(0,None)]:
+            await v.change(i,act,val)
+            self.assertEqual(v.to_components()[0]["type"],12)
+            self.assertLessEqual(len(v.to_components()),6)
+        await cog.balance.callback(cog,i)
+        self.assertEqual(i.edit_original_response.await_args.kwargs["view"].style["Фон"],"Сапфир")
+        await self.db.execute("UPDATE users SET is_invisible=1")
+        await self.db.commit()
+        await v.change(i,1)
+        self.assertEqual(i.edit_original_response.await_args.kwargs["attachments"],[])
+        other=self.interaction()
+        other.user=NS(id=2,guild_permissions=NS(administrator=False))
+        self.assertFalse(await v.interaction_check(other))
+        await cog.balance.callback(cog,other,self.m)
+        other.edit_original_response.assert_not_awaited()
+        self.assertTrue(other.response.send_message.await_args.kwargs["ephemeral"])
+
+    async def test_profile_contracts_and_permissions(self):
+        self.assertTrue(economy.Economy.reset_donate_cd.default_permissions.administrator)
+        self.assertTrue(economy.Economy.reset_donate_cd.guild_only)
+        await qs.count_profile(self.db,1,contracts=1)
+        await self.db.rollback()
+        self.assertFalse(await self.q("SELECT * FROM profile_counts"))
+        await qs.count_profile(self.db,1,contracts=1)
+        await self.db.execute("INSERT OR REPLACE INTO quest_resets VALUES(-1,1)")
+        await qs.count_profile(self.db,1,shifts=2)
+        self.assertEqual(await self.q("SELECT shifts,contracts FROM profile_counts ORDER BY season"),[(0,1),(2,0)])
+
     async def test_work_and_profile(self):
         with patch("random.randint", return_value=5015), patch("random.uniform", return_value=100):
             await self.cog.work.callback(self.cog, self.interaction())
@@ -495,7 +535,10 @@ class EconomyTest(unittest.IsolatedAsyncioTestCase):
         i = self.interaction()
         cog = profile.Profile(None)
         await cog.balance.callback(cog, i)
-        i.response.send_message.assert_awaited_once()
+        i.edit_original_response.assert_awaited_once()
+        opts=i.edit_original_response.await_args.kwargs
+        self.assertEqual(opts["view"].data["work"],1)
+        self.assertEqual(opts["attachments"][0].filename,"profile.png")
 
     async def test_roulette_max(self):
         for bet, role in [(2001, False), (3001, True)]:
@@ -533,7 +576,7 @@ class EconomyTest(unittest.IsolatedAsyncioTestCase):
         i = self.interaction()
         cog = profile.Profile(None)
         await cog.balance.callback(cog, i)
-        self.assertIn("Из грязи в князи", i.response.send_message.await_args.kwargs["embed"].description)
+        self.assertIn("Из грязи в князи", i.edit_original_response.await_args.kwargs["view"].data["badges"])
         self.guild.create_role.assert_not_awaited()
         self.m.add_roles.assert_not_awaited()
 
