@@ -45,7 +45,12 @@ ICONS = [
     "fire",
 ]
 # Label, colour pair, metric, threshold and unlock hint.
+ROYAL = "Платина · Бледный король"
+PRIME = "Рубин · P-RANK"
+PRIME_GOAL = 250000
 PALETTE = {
+    ROYAL: ("#dce6ff", "#0b1321", "income", 3000000, "Заработайте 3 000 000 за сезон"),
+    PRIME: ("#ffdb25", "#120a04", "fund", PRIME_GOAL, "Внесите 250 000 в фонд"),
     "Лаванда": ("#c5b2ff", "#151129", "", 0, "Доступно всем"),
     "Коралл": ("#ff9b94", "#251215", "", 0, "Доступно всем"),
     "Лёд": ("#a2e3ff", "#081e2b", "", 0, "Доступно всем"),
@@ -150,13 +155,17 @@ def laurels(color):
 
 # Theme, highlight at the top right, selectable header pattern.
 SPECIAL = {
-    "Платина": ("Миллионер", "Сердце 1М"),
+    ROYAL: ("Бледный король", "Сердце пустоты"),
+    PRIME: ("ULTRAKILL", "P-2"),
+    "Платина": ("Миллионер", "Королевская душа"),
     "Изумруд": ("Капиталист", "Кристалл"),
     "Рубин": ("Машина", "Крылатый рубин"),
     "Пират": ("Пират", "Жетон"),
 }
 
 FINISHES = {
+    ROYAL: ("#516587", "Короны"),
+    PRIME: ("#714304", "P-RANK"),
     "Платина": ("#435675", "Лилии"),
     "Изумруд": ("#006445", "Сферы опыта"),
     "Рубин": ("#760713", "Диагонали"),
@@ -182,7 +191,7 @@ def pattern_for(theme):
     return FINISHES[theme][1] if theme in FINISHES else "Круги"
 
 
-@lru_cache(maxsize=18)
+@lru_cache(maxsize=20)
 def backdrop(theme):
     base = THEMES[theme][1]
     if theme not in FINISHES:
@@ -325,7 +334,121 @@ def ornament_sprite(col, row):
     return piece.resize((size, size), Image.Resampling.LANCZOS)
 
 
+@lru_cache(maxsize=12)
+def slanted(label, size, color, angle=0):
+    face = font(size, True)
+    stamp = Image.new("RGBA", (int(face.getlength(label)) + size, size * 2))
+    ImageDraw.Draw(stamp).text(
+        (stamp.width // 2, size), label, anchor="mm", fill=color, font=face
+    )
+    stamp = stamp.transform(
+        stamp.size,
+        Image.Transform.AFFINE,
+        (1, 0.23, -size * 0.23, 0, 1, 0),
+        Image.Resampling.BICUBIC,
+    )
+    if angle:
+        stamp = stamp.rotate(angle, expand=True, resample=Image.Resampling.BICUBIC)
+    return stamp.crop(stamp.getbbox())
+
+
+def prime_pattern(out):
+    for x, y, label in [
+        (743, 42, "+PARRY"),
+        (904, 39, "+ULTRARICOSHOT"),
+        (1112, 56, "+FISTFUL OF DOLLAR"),
+        (1030, 272, "+PARRY"),
+        (1070, 316, "+ULTRARICOSHOT"),
+        (839, 319, "+FISTFUL OF DOLLAR"),
+        (725, 178, "P"),
+        (1001, 67, "P"),
+        (1042, 41, "P"),
+        (1205, 88, "P"),
+        (1161, 283, "P"),
+        (1202, 309, "P"),
+    ]:
+        stamp = slanted(
+            label,
+            34 if label == "P" else 14,
+            (255, 181, 14, 65 if label == "P" else 88),
+            14,
+        )
+        out.paste(stamp, (x - stamp.width // 2, y - stamp.height // 2), stamp)
+
+
+@lru_cache(maxsize=2)
+def prime_art(frame):
+    if frame:
+        return asset(ART / "prime.png").resize((319, 319), Image.Resampling.LANCZOS)
+    card = (
+        asset(ART / "p2.webp")
+        .crop((7, 7, 547, 532))
+        .resize((218, 245), Image.Resampling.LANCZOS)
+    )
+    mask = Image.new("L", card.size)
+    ImageDraw.Draw(mask).polygon(
+        [
+            (9, 0),
+            (208, 0),
+            (217, 9),
+            (217, 235),
+            (208, 244),
+            (9, 244),
+            (0, 235),
+            (0, 9),
+        ],
+        255,
+    )
+    card.putalpha(mask)
+    return card
+
+
+@lru_cache(maxsize=3)
+def royal_art(part):
+    atlas = asset(ART / "royal.png")
+    if part == "frame":
+        # Separate the trailing tip from the adjacent charm.
+        art = atlas.crop((0, 0, 1115, 1024))
+        art.paste((0, 0, 0, 0), (1040, 95, 1115, 1024))
+        return art.resize((731, 645), Image.Resampling.LANCZOS)
+    y = 512 if part == "Сердце пустоты" else 0
+    art = atlas.crop((1080, y, 1472, y + 508))
+    art.paste((0, 0, 0, 0), (0, 0, 40, 85))
+    art = art.resize((208, 268), Image.Resampling.LANCZOS)
+    from PIL import ImageFilter
+
+    glow = Image.new("RGBA", (244, 304), (195, 218, 255, 0))
+    alpha = Image.new("L", glow.size)
+    alpha.paste(art.getchannel("A"), (18, 18))
+    glow.putalpha(alpha.filter(ImageFilter.GaussianBlur(10)))
+    glow.alpha_composite(art, (18, 18))
+    return glow
+
+
 def header_pattern(g, pattern):
+    if pattern == "Короны":
+        for i in range(7):
+            for j in range(4):
+                x, y = 732 + 76 * i, 55 + 76 * j + (i % 2) * 18
+                if 980 < x < 1220 and 88 < y < 266:
+                    continue
+                g.polygon(
+                    [
+                        (x - 12, y - 17),
+                        (x - 6, y + 2),
+                        (x, y - 22),
+                        (x + 6, y + 2),
+                        (x + 12, y - 17),
+                        (x + 9, y + 8),
+                        (x + 2, y + 8),
+                        (x, y + 18),
+                        (x - 2, y + 8),
+                        (x - 9, y + 8),
+                    ],
+                    "#ddeaff40",
+                )
+                g.ellipse((x + 18, y + 14, x + 22, y + 18), "#def0ff88")
+        return
     if pattern == "Диагонали":
         for x in range(995, 1250, 50):
             g.polygon([(x, 86), (x + 26, 86), (x + 64, 34), (x + 38, 34)], "#ff282843")
@@ -440,7 +563,7 @@ def draw(data, avatar, tab, style, period=0, page=0):
             while size > 24 and font(size, True).getlength(value) > 303:
                 size -= 1
             w = min(303, round(font(size, True).getlength(value)))
-            x = (52, 627 - (w + 56) // 2, 1202 - w - 56)[j]
+            x = (90 if frame == ROYAL else 52, 627 - (w + 56) // 2, 1202 - w - 56)[j]
             text(
                 x,
                 y + 30,
@@ -464,7 +587,10 @@ def draw(data, avatar, tab, style, period=0, page=0):
     pattern = style.get("Паттерн", pattern_for(style["Фон"]))
     if pattern in {FINISHES[t][1] for t in SPECIAL}:
         clean = out.crop((0, 0, 970, 348)) if style["Витрина"] == "Нет" else None
-        header_pattern(g, pattern)
+        if pattern == "P-RANK":
+            prime_pattern(out)
+        else:
+            header_pattern(g, pattern)
         if clean is not None:
             out.paste(clean, (0, 0))
     elif pattern != "Нет":
@@ -476,7 +602,11 @@ def draw(data, avatar, tab, style, period=0, page=0):
     frame = style["Рамка"]
     edge = THEMES[frame][0]
     sprite_cols = {"Платина": 0, "Изумруд": 1, "Рубин": 2}
-    if frame in sprite_cols:
+    if frame == ROYAL:
+        x, y, radius = 192, 194, 103
+    elif frame == PRIME:
+        radius = 93
+    elif frame in sprite_cols:
         x, y, radius = {
             "Платина": (206, 189, 111),
             "Изумруд": (193, 177, 113),
@@ -495,7 +625,9 @@ def draw(data, avatar, tab, style, period=0, page=0):
     except (OSError, ValueError):
         g.ellipse((x - radius, y - radius, x + radius, y + radius), bg)
         icon("user", x, y, 128, edge)
-    if frame in sprite_cols:
+    if frame == PRIME:
+        paste(prime_art(True), 195, 177, 319)
+    elif frame in sprite_cols:
         art = ornament_sprite(sprite_cols[frame], 0)
         out.paste(art, (195 - art.width // 2, 177 - art.height // 2), art)
     if frame == "Пират" and trim:
@@ -508,14 +640,29 @@ def draw(data, avatar, tab, style, period=0, page=0):
     text(378, 79, "ECOTHEA   /   ПРОФИЛЬ", 29, width=width)
     text(375, 165, data["name"], 125, width=width)
     title = style["Титул"]
-    if title == "Машина":
+    if title == "Бледный король":
+        g.rounded_rectangle((377, 231, 707, 284), 26, "#d4dced", "#ffffff", 3)
+        text(542, 257, "БЛЕДНЫЙ КОРОЛЬ", 31, "#101724", 308, "mm")
+    elif title == "ULTRAKILL":
+        gold = "#ffda16"
+        g.polygon([(379, 278), (401, 230), (705, 230), (683, 278)], gold)
+        stamp = slanted(title, 36, "#100900")
+        out.paste(stamp, (542 - stamp.width // 2, 254 - stamp.height // 2), stamp)
+        for j in range(8):
+            left = 379 + 29 * j
+            g.polygon(
+                [(left, 307), (left + 7, 292), (left + 33, 292), (left + 26, 307)], gold
+            )
+        rank = slanted("P-RANK", 22, gold)
+        out.paste(rank, (619, 291), rank)
+    elif title == "Машина":
         g.polygon([(380, 277), (402, 231), (701, 231), (679, 277)], "#ff2335")
         text(540, 253, "МАШИНА", 36, "#100509", 265, "mm")
         for j in range(8):
             left = 384 + 38 * j
             g.polygon(
                 [(left, 301), (left + 5, 289), (left + 39, 289), (left + 34, 301)],
-                fill="#ffe520" if data["fund"] * 8 >= (j + 1) * 250000 else None,
+                fill="#ffe520" if data["fund"] * 8 >= (j + 1) * PRIME_GOAL else None,
                 outline="#ffe520",
             )
     elif title != "Нет":
@@ -567,6 +714,10 @@ def draw(data, avatar, tab, style, period=0, page=0):
             238,
             "mm",
         )
+    elif show in ("Королевская душа", "Сердце пустоты"):
+        paste(royal_art(show), 850, 177, 244, 304)
+    elif show == "P-2":
+        paste(prime_art(False), 850, 177, 218, 245)
     elif show in {SPECIAL[t][1] for t in sprite_cols}:
         col = next(c for t, c in sprite_cols.items() if SPECIAL[t][1] == show)
         art = ornament_sprite(col, 1)
@@ -591,8 +742,12 @@ def draw(data, avatar, tab, style, period=0, page=0):
         )
         y = 505
     else:
-        icon(["user", "chart-bar", "stack", "paint-brush"][tab], 75, 403)
-        text(118, 402, TABS[tab], 42)
+        icon(
+            ["user", "chart-bar", "stack", "paint-brush"][tab],
+            110 if frame == ROYAL else 75,
+            403,
+        )
+        text(148 if frame == ROYAL else 118, 402, TABS[tab], 42)
         text(1202, 403, "Сезон " + str(data["season"]), 31, accent, anchor="rm")
         line(454)
         y = 458
@@ -604,7 +759,7 @@ def draw(data, avatar, tab, style, period=0, page=0):
         y = 608
     if tab == 0:
         line(y)
-        text(52, y + 52, "За неделю", 35, accent, 213)
+        text(75 if frame == ROYAL else 52, y + 52, "За неделю", 35, accent, 213)
         points = [
             (300 + j * 146, v) for j, v in enumerate(data["graph"]) if v is not None
         ]
@@ -639,18 +794,31 @@ def draw(data, avatar, tab, style, period=0, page=0):
         y += 114
     if tab == 1:
         line(y)
-        text(52, y + 43, "Баланс за неделю", 34)
-        vals = [v for v in data["graph"] if v is not None]
-        lo, hi = min(vals), max(vals)
+        span = data.get("span", "Неделя")
+        values, labels = data.get("charts", {}).get(span, (data["graph"], data["days"]))
+        caption = {"Сутки": "24 часа", "Неделя": "7 дней", "Месяц": "30 дней"}[span]
+        text(52, y + 40, "Баланс за " + caption, 34)
+        known = [v for v in values if v is not None]
+        lo, hi = min(known), max(known)
+        hint = (
+            "История накапливается"
+            if len(known) == 1
+            else f"Мин. {fmt(lo)}   ·   Макс. {fmt(hi)}"
+        )
+        text(1198, y + 40, hint, 27, muted, 715, "rm", False)
+
+        def xpos(j):
+            return 95 + round(j * 1064 / (len(values) - 1))
+
         pts = [
             (
-                76 + j * 183,
-                y + 110 if lo == hi else y + 141 - round(64 * (v - lo) / (hi - lo)),
+                xpos(j),
+                y + 110 if lo == hi else y + 143 - round(68 * (v - lo) / (hi - lo)),
             )
-            for j, v in enumerate(data["graph"])
+            for j, v in enumerate(values)
             if v is not None
         ]
-        for offset in (90, 116, 142):
+        for offset in (80, 112, 144):
             g.line((52, y + offset, 1200, y + offset), accent + "33", 2)
         if len(pts) > 1:
             g.polygon(
@@ -659,13 +827,14 @@ def draw(data, avatar, tab, style, period=0, page=0):
             g.line(pts, accent, 5)
         for x, cy in pts:
             g.ellipse((x - 5, cy - 5, x + 5, cy + 5), accent)
-        for j, day in enumerate(data["days"]):
+        for i in range(7):
+            j = round(i * (len(labels) - 1) / 6)
             text(
-                72 + j * 185,
-                y + 176,
-                day,
-                28,
-                muted if data["graph"][j] is not None else "#847e80",
+                xpos(j),
+                y + 181,
+                labels[j],
+                27,
+                muted if values[j] is not None else "#847e80",
                 anchor="mm",
                 bold=False,
             )
@@ -712,7 +881,7 @@ def draw(data, avatar, tab, style, period=0, page=0):
     elif tab == 2:
         badges = list(data["badges"].items())
         text(
-            45,
+            85 if frame == ROYAL else 45,
             505,
             f"Открыто {len(badges)}  ·  Страница {page + 1}/{max(1, (len(badges) + 5) // 6)}",
             30,
@@ -735,8 +904,12 @@ def draw(data, avatar, tab, style, period=0, page=0):
     else:
         for j, label in enumerate(FIELDS):
             cy = 509 + 63 * j
-            icon(("image", "circle", "medal", "palette", "eye", "stack")[j], 74, cy)
-            text(121, cy, label, 36, muted)
+            icon(
+                ("image", "circle", "medal", "palette", "eye", "stack")[j],
+                104 if frame == ROYAL else 74,
+                cy,
+            )
+            text(146 if frame == ROYAL else 121, cy, label, 36, muted)
             text(1198, cy, style.get(label, pattern), 36, accent, 740, "rm")
         y = 865
     out = out.crop((0, 0, 1254, y + 29)).convert("RGBA")
@@ -753,6 +926,8 @@ def draw(data, avatar, tab, style, period=0, page=0):
 
     out = Image.composite(out, Image.new("RGBA", out.size, accent), rounded(18))
     out.putalpha(rounded(12))
+    if frame == ROYAL:
+        out.alpha_composite(royal_art("frame"))
     buf = io.BytesIO()
     out.save(buf, "PNG", compress_level=2)
     return buf.getvalue()
