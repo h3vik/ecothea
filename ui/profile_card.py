@@ -702,7 +702,15 @@ def draw(data, avatar, tab, style, period=0, page=0):
         )
     if show == "Жетон" and (data["token"] or data.get("admin_style")):
         if trim:
-            ornament((650, 20, 980, 312))
+            # The two glints in trim.png have opaque dark backplates.
+            token = trim.crop((650, 20, 980, 312))
+            for box in ((282, 7, 316, 52), (8, 230, 64, 290)):
+                star = token.crop(box)
+                star.putalpha(star.getchannel("R").point(
+                    lambda r: max(0, min(255, (r - 50) * 2))
+                ))
+                token.paste(star, box[:2])
+            out.paste(token, (650, 20), token)
         else:
             icon("compass", 842, 156, 151, edge)
         text(
