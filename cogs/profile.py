@@ -263,23 +263,47 @@ async def details(db, d, guild, uid, now, roles, beggar, achievements, curse):
         WHERE uid=? AND source NOT IN ('bank','debt')""",
         (uid,),
     )
-    days = [today - timedelta(days=i) for i in reversed(range(7))]
+    month = [today - timedelta(days=i) for i in reversed(range(30))]
+    days = month[-7:]
     d["days"] = [["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][v.weekday()] for v in days]
     net = {}
     for day, source, inc, spent in flows:
         net[day] = net.get(day, 0) + inc - spent
     running = d["total"]
     graph = []
-    for day in reversed(days):
+    for day in reversed(month):
         graph.append(running)
         running -= net.get(day.isoformat(), 0)
-    first = (await specs.row(db, "SELECT min(day) FROM eco_flows"))[
+    first = (await specs.row(db, "SELECT min(day) FROM eco_flows WHERE uid=?", uid))[
         0
     ] or today.isoformat()
-    d["graph"] = [
+    monthly = [
         v if day.isoformat() >= first or day == today else None
-        for day, v in zip(days, reversed(graph))
+        for day, v in zip(month, reversed(graph))
     ]
+    d["graph"] = monthly[-7:]
+    hour = int(ts) // 3600
+    ticks = range(hour - 23, hour + 1)
+    records = dict(
+        await db.execute_fetchall(
+            "SELECT hour,total FROM profile_hours WHERE uid=? AND hour BETWEEN ? AND ?",
+            (uid, hour - 23, hour),
+        )
+    )
+    records[hour] = d["total"]
+    hourly = []
+    last = None
+    for tick in ticks:
+        last = records.get(tick, last)
+        hourly.append(last)
+    d["charts"] = {
+        "Сутки": (
+            hourly,
+            [datetime.fromtimestamp(t * 3600).strftime("%H:%M") for t in ticks],
+        ),
+        "Неделя": (d["graph"], d["days"]),
+        "Месяц": (monthly, [t.strftime("%d.%m") for t in month]),
+    }
     d["sources"] = []
     for start in ("", days[0].isoformat(), today.isoformat()):
         sums = [0, 0, 0]
@@ -469,6 +493,8 @@ async def details(db, d, guild, uid, now, roles, beggar, achievements, curse):
     d["style"] = preset("Пират" if token else "Классика")
     if record:
         stored = json.loads(record[0])
+        if stored.get("Витрина") == "Сердце 1М":
+            stored["Витрина"] = "Королевская душа"
         for key, value in stored.items():
             if value in d["options"].get(key, ()):
                 d["style"][key] = value
@@ -560,6 +586,10 @@ class ProfileView(discord.ui.LayoutView):
             self.button("К профилю", 0, 1)
         if self.tab == 1:
             self.select(PERIODS[self.period], PERIODS, "period")
+            for span in ("Сутки", "Неделя", "Месяц"):
+                self.button(
+                    span, span, 1, active=self.data.get("span", "Неделя") == span
+                )
         if self.tab == 2 and len(self.data["badges"]) > 6:
             self.button("Назад", "prev", 1, disabled=self.page == 0)
             self.button(
@@ -706,6 +736,8 @@ class ProfileView(discord.ui.LayoutView):
                     self.style[self.field] = value
             elif key == "reset":
                 self.style = preset("Классика")
+            elif key in ("Сутки", "Неделя", "Месяц"):
+                self.data["span"] = key
             elif key == "period":
                 self.period = PERIODS.index(value)
             elif key in ("prev", "next"):

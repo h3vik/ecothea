@@ -1,5 +1,6 @@
 from core import specs
 import re
+import asyncio
 import logging
 import discord
 from core.quest_service import advance
@@ -630,6 +631,9 @@ class ItemBuyButton(discord.ui.Button):
 
         try:
             await interaction.response.edit_message(view=refreshed_view)
+            if self.view is not None:
+                self.view.stop()
+            refreshed_view.preview=interaction
         except discord.HTTPException:
             pass
         await interaction.followup.send(embed=embed, ephemeral=True)
@@ -663,12 +667,10 @@ class SpecBuyButton(discord.ui.Button):
     async def callback(self, interaction):
         if not await _ensure_shop_owner(interaction, self.shop.owner_id):
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        from ui.spec_menu import preview_file
         name, price, _, desc = specs.CAT[self.key]
-        async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
-            row = await specs.row(db, "SELECT balance FROM users WHERE user_id=?", interaction.user.id)
-        balance = row[0] if row else 0
+        await interaction.response.send_message(
+            f"**{name}**\n{desc}\n\nГотовлю подтверждение покупки…", ephemeral=True)
+        balance = self.shop.user_balance  # The transaction checks the live balance.
         if self.key == "curse":
             terms = ("**Отказаться нельзя все 30 дней.** Штрафы действуют даже в дни отсутствия "
                      "и могут увести баланс в минус. Участвовать можно раз за сезон, "
@@ -677,29 +679,69 @@ class SpecBuyButton(discord.ui.Button):
             terms = "Покупка действует до вайпа. Сменить специализацию можно через 72 часа в `/items`."
         files = []
         try:
-            files.append(await preview_file(self.key, balance, self.free))
+            from ui.spec_menu import preview_file
+            preview = await asyncio.wait_for(preview_file(self.key, balance, self.free), timeout=6)
+            if isinstance(preview, discord.File) and preview.fp.seek(0, 2) <= getattr(interaction.guild, "filesize_limit", 10_000_000):
+                preview.reset()
+                files.append(preview)
+            elif isinstance(preview, discord.File):
+                preview.close()
         except Exception:
-            import logging
             logging.getLogger(__name__).exception("Ошибка предпросмотра %s", self.key)
-            from ui.spec_menu import SHOP_DETAILS
-            terms = "\n\n".join((desc, *SHOP_DETAILS[self.key], terms))
+        if not files:
+            terms = f"{desc}\n\n{terms}"
         question = f"Купить и активировать **{name}** за **{price:,}** {self.shop.symbol}?"
         if self.free:
             question = (f"Бесплатно начать испытание **{name}** прямо сейчас?" if self.key == "curse"
                         else f"Забрать **{name}** бесплатно? Включить можно позже в `/items`.")
-        await interaction.edit_original_response(
-            content=f"{terms}\n\n{question}",
-            attachments=files,
-            view=SpecPurchaseConfirm(interaction.user.id, self.key, self.shop, interaction.message, self.free),
-        )
+        view = SpecPurchaseConfirm(interaction.user.id, self.key, self.shop, interaction.message, self.free)
+        try:
+            view.preview = await asyncio.wait_for(interaction.edit_original_response(
+                content=f"{terms}\n\n{question}", attachments=files, view=view), timeout=12)
+        except (discord.HTTPException, asyncio.TimeoutError):
+            if not files:
+                raise
+            logging.getLogger(__name__).exception("Discord отклонил карточку %s", self.key)
+            view.preview = await interaction.edit_original_response(
+                content=f"{desc}\n\n{terms}\n\n{question}", attachments=[], view=view)
 
 
-class SpecPurchaseConfirm(discord.ui.View):
+class ShopPanel:
+    preview = None
+
+    async def on_timeout(self):
+        if self.preview is None:
+            return
+        try:
+            if isinstance(self, discord.ui.LayoutView):
+                self.clear_items()
+                self.add_item(discord.ui.TextDisplay("Магазин закрыт. Откройте /shop заново."))
+                await self.preview.edit_original_response(view=self, attachments=[])
+            else:
+                await self.preview.edit(content="Время подтверждения истекло. Откройте /shop заново.",
+                                        attachments=[], view=None)
+        except discord.HTTPException:
+            logging.getLogger(__name__).debug("Не удалось закрыть старое меню", exc_info=True)
+
+    async def on_error(self, interaction, error, item):
+        logging.getLogger(__name__).error("Ошибка магазина %s, uid=%s", type(item).__name__,
+                                          interaction.user.id, exc_info=error)
+        text = "Не удалось обновить магазин. Проверьте покупки в /items и откройте /shop заново."
+        if not interaction.response.is_done():
+            await interaction.response.send_message(text, ephemeral=True)
+        elif isinstance(self, discord.ui.LayoutView):
+            await interaction.edit_original_response(content=text, attachments=[], view=None)
+        else:
+            await interaction.followup.send(text, ephemeral=True)
+
+
+class SpecPurchaseConfirm(ShopPanel, discord.ui.View):
     def __init__(self, uid, key, shop, message, free=False):
-        super().__init__(timeout=90)
+        super().__init__(timeout=300)
         self.uid, self.key, self.shop, self.message = uid, key, shop, message
         self.free = free
         self.offer = shop.offer
+        self.busy = False
         if free:
             self.confirm.label = "Начать испытание" if key == "curse" else "Забрать бесплатно"
 
@@ -708,6 +750,10 @@ class SpecPurchaseConfirm(discord.ui.View):
 
     @discord.ui.button(label="Купить и активировать", style=discord.ButtonStyle.success)
     async def confirm(self, interaction, button):
+        if self.busy:
+            await interaction.response.defer()
+            return
+        self.busy = True
         await interaction.response.defer()
         async with aiosqlite.connect(DB_PATH, timeout=DB_TIMEOUT) as db:
             await db.execute("BEGIN IMMEDIATE")
@@ -719,6 +765,7 @@ class SpecPurchaseConfirm(discord.ui.View):
                 await db.commit()
             except ValueError as exc:
                 await db.rollback()
+                self.stop()
                 await interaction.edit_original_response(content=str(exc), attachments=[], view=None)
                 return
             balance, bank = await specs.row(db, "SELECT balance,bank_balance FROM users WHERE user_id=?", self.uid)
@@ -732,6 +779,8 @@ class SpecPurchaseConfirm(discord.ui.View):
         )
         self.shop.user_balance, self.shop.bank_balance = balance, bank
         self.shop.owned_specs = owned
+        if self.shop.is_finished():
+            return
         self.shop.build_ui()
         try:
             await self.message.edit(view=self.shop)
@@ -740,14 +789,17 @@ class SpecPurchaseConfirm(discord.ui.View):
 
     @discord.ui.button(label="Отмена", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction, button):
+        if self.busy:
+            return await interaction.response.defer()
+        self.busy=True
         self.stop()
         await interaction.response.edit_message(content="Покупка отменена.", attachments=[], view=None)
 
 
-class StoreView(discord.ui.LayoutView):
+class StoreView(ShopPanel, discord.ui.LayoutView):
     def __init__(self, items, symbol, user_balance=0, bank_balance=0, is_beggar=False, owner_id=None, page=0, per_page=5, owned_specs=(), offer=None, icon="🪙", banner=None):
         self.banner = banner
-        super().__init__(timeout=180)
+        super().__init__(timeout=600)
         self.offer = offer
         self.icon = icon
         self.owned_specs = set(owned_specs)
@@ -1014,6 +1066,7 @@ class Shop(commands.Cog):
             )
             files = {"file": attachment} if attachment else {}
             await interaction.response.send_message(view=view, ephemeral=bool(offer), **files)
+            view.preview = interaction
         finally:
             if attachment:
                 attachment.close()
