@@ -371,6 +371,28 @@ async def init_db():
             PRIMARY KEY(uid,season)) WITHOUT ROWID""")
         await db.execute("""CREATE TABLE IF NOT EXISTS profile_style(
             guild INTEGER, uid INTEGER, settings TEXT NOT NULL, PRIMARY KEY(guild,uid))""")
+        # Only store hours with changes; a transfer within the wallet is neutral.
+        await db.execute("""CREATE TABLE IF NOT EXISTS profile_hours(
+            uid INTEGER, hour INTEGER, total INTEGER NOT NULL,
+            PRIMARY KEY(uid,hour)) WITHOUT ROWID""")
+        await db.execute("""CREATE TRIGGER IF NOT EXISTS profile_hourly
+            AFTER UPDATE OF balance,bank_balance ON users
+            WHEN NEW.eco_source IS NOT 'wipe' AND
+              NEW.balance+coalesce(NEW.bank_balance,0) != OLD.balance+coalesce(OLD.bank_balance,0)
+            BEGIN
+              INSERT INTO profile_hours VALUES(NEW.user_id,CAST(strftime('%s','now') AS INTEGER)/3600,
+                  NEW.balance+coalesce(NEW.bank_balance,0))
+              ON CONFLICT(uid,hour) DO UPDATE SET total=excluded.total;
+            END""")
+        await db.execute("""CREATE TRIGGER IF NOT EXISTS profile_prune
+            AFTER INSERT ON profile_hours BEGIN
+              DELETE FROM profile_hours WHERE uid=NEW.uid AND hour<NEW.hour-23;
+            END""")
+        await db.execute("""CREATE TRIGGER IF NOT EXISTS profile_clear_hours
+            AFTER DELETE ON users BEGIN DELETE FROM profile_hours WHERE uid=OLD.user_id; END""")
+        await db.execute("""CREATE TRIGGER IF NOT EXISTS profile_wipe_hours
+            AFTER UPDATE OF balance,bank_balance ON users WHEN NEW.eco_source='wipe'
+            BEGIN DELETE FROM profile_hours WHERE uid=NEW.user_id; END""")
         from core.profile_history import recover
         await recover(db)
         await db.execute("CREATE INDEX IF NOT EXISTS profile_flows ON eco_flows(uid,day)")
